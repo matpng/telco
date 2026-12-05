@@ -30,6 +30,16 @@ def main(source,apks):
         assert check.connect_ex(("127.0.0.1",18080))!=0,"The isolated gateway port is already occupied"
         check.close()
     run(["certbot","plugins"])
+    old_source_hash=hashlib.sha256((ROOT/"current/server.py").read_bytes()).hexdigest() if (ROOT/"current/server.py").is_file() else None
+    old_runtime_text=(ROOT/"runtime.env").read_text() if (ROOT/"runtime.env").is_file() else None
+    def local_health():
+        connection=http.client.HTTPConnection("127.0.0.1",18080,timeout=5)
+        try:
+            connection.request("GET","/healthz");response=connection.getresponse()
+            return response.status==200 and json.loads(response.read()).get("status")=="ok"
+        except Exception:return False
+        finally:connection.close()
+    already_healthy=local_health()
 
     credential=pathlib.Path("/root/.cloudflare.ini")
     token=next(line.split("=",1)[1].strip().strip("\"'") for line in credential.read_text().splitlines() if "=" in line and line.split("=",1)[0].strip()=="dns_cloudflare_api_token")
@@ -122,14 +132,13 @@ WantedBy=multi-user.target
 """)
     unit_path.chmod(0o644)
     run(["systemctl","--no-reload","enable",UNIT],120)
-    run(["systemctl","restart",UNIT],120)
-    for attempt in range(30):
-        try:
-            with urllib.request.urlopen("http://127.0.0.1:18080/healthz",timeout=3) as r: assert json.load(r)["status"]=="ok"
-            break
-        except Exception:
-            if attempt==29:raise
-            time.sleep(1)
+    if not (already_healthy and old_source_hash==hashlib.sha256((source/"server.py").read_bytes()).hexdigest() and old_runtime_text==envpath.read_text()):
+        run(["systemctl","restart",UNIT],120)
+    for attempt in range(180):
+        if local_health():break
+        if attempt==179:raise RuntimeError("Dedicated gateway did not become ready")
+        time.sleep(1)
+    print("PASS: isolated backend readiness",flush=True)
     run(["certbot","certonly","--non-interactive","--dns-cloudflare","--dns-cloudflare-credentials",str(credential),"--dns-cloudflare-propagation-seconds","60","--cert-name",DOMAIN,"-d",DOMAIN,"--keep-until-expiring"],240)
     config=pathlib.Path("/etc/nginx/sites-available")/DOMAIN
     enabled=pathlib.Path("/etc/nginx/sites-enabled")/DOMAIN
