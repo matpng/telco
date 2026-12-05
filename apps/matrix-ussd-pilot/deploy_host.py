@@ -3,7 +3,7 @@
 Arguments: reviewed source directory, directory containing the three verified APKs.
 Cloudflare credentials stay on the VPS; no secret values are printed.
 """
-import datetime,hashlib,http.client,json,os,pathlib,pwd,re,secrets,shutil,socket,ssl,subprocess,sys,time,urllib.parse,urllib.request
+import datetime,hashlib,http.client,ipaddress,json,os,pathlib,pwd,re,secrets,shutil,socket,ssl,subprocess,sys,time,urllib.parse,urllib.request
 
 HOST="76.13.190.157"; DOMAIN="ussd.matrixpng.net"; ORIGIN="https://"+DOMAIN
 ROOT=pathlib.Path("/opt/matrix-ussd-gateway")
@@ -50,6 +50,17 @@ def main(source,apks):
         return data["result"]
     zones=api("/zones?name=matrixpng.net");assert len(zones)==1
     zone=zones[0]["id"]
+    def public_dns(name,kind):
+        for endpoint in ("https://cloudflare-dns.com/dns-query?", "https://dns.google/resolve?"):
+            try:
+                query=urllib.request.Request(endpoint+urllib.parse.urlencode({"name":name,"type":kind}),headers={"Accept":"application/dns-json"})
+                with urllib.request.urlopen(query,timeout=10) as response: answer=json.load(response)
+                if answer.get("Status")==0 and answer.get("Answer"):return answer["Answer"]
+            except Exception:pass
+        return []
+    public_ns={r["data"].lower().rstrip(".") for r in public_dns("matrixpng.net","NS") if r.get("type")==2}
+    expected_ns={value.lower().rstrip(".") for value in zones[0].get("name_servers",[])}
+    assert public_ns and public_ns==expected_ns,"Public DNS delegation differs from the authorised Cloudflare zone"
     records=api("/zones/"+zone+"/dns_records?per_page=500")
     targets=[r for r in records if r["name"]==DOMAIN and r["type"] in ("A","AAAA","CNAME")]
     assert not targets or (len(targets)==1 and targets[0]["type"] in ("A","CNAME")),"Inspect conflicting records for the USSD subdomain before changing them"
@@ -226,14 +237,19 @@ server {
         assert others(records)==others(after),"Unrelated DNS changed concurrently"
         assert all(pathlib.Path(p).is_file() and hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()==digest for p,digest in configs.items()),"Unrelated Nginx virtual host changed"
         assert run(["systemctl","show","nginx","-p","MainPID","--value"]).strip()==nginx_pid,"Nginx master changed unexpectedly"
-        for attempt in range(36):
+        for attempt in range(96):
             try:
-                health=json.loads(run(["curl","-fsS","--max-time","10",ORIGIN+"/healthz"]))
-                public=json.loads(run(["curl","-fsS","--max-time","10",ORIGIN+"/api/releases"]))
+                addresses=[r["data"] for r in public_dns(DOMAIN,"A") if r.get("type")==1]
+                assert addresses,"New public A record has not propagated"
+                address=str(ipaddress.IPv4Address(addresses[0]))
+                resolve=DOMAIN+":443:"+address
+                health=json.loads(run(["curl","-fsS","--max-time","10","--resolve",resolve,ORIGIN+"/healthz"]))
+                public=json.loads(run(["curl","-fsS","--max-time","10","--resolve",resolve,ORIGIN+"/api/releases"]))
                 assert health.get("status")=="ok" and len(public.get("releases",[]))==3
+                assert {item["sha256"] for item in public["releases"]}=={item["sha256"] for item in manifests}
                 break
             except Exception:
-                if attempt==35:raise
+                if attempt==95:raise
                 time.sleep(5)
         print("PASS: public HTTPS and three release metadata records",flush=True)
     except Exception:
