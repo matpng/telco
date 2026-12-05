@@ -29,7 +29,7 @@ def main(source,apks):
         check=socket.socket();check.settimeout(2)
         assert check.connect_ex(("127.0.0.1",18080))!=0,"The isolated gateway port is already occupied"
         check.close()
-    run(["certbot","plugins"])
+    assert shutil.which("certbot"),"Existing certificate tooling is unavailable"
     def source_hash(directory):
         return hashlib.sha256(b"".join((directory/name).read_bytes() for name in ("server.py","web_ui.py") if (directory/name).is_file())).hexdigest()
     old_source_hash=source_hash(ROOT/"current") if (ROOT/"current/server.py").is_file() else None
@@ -155,7 +155,10 @@ WantedBy=multi-user.target
         if attempt==179:raise RuntimeError("Dedicated gateway did not become ready")
         time.sleep(1)
     print("PASS: isolated backend readiness",flush=True)
-    run(["certbot","certonly","--non-interactive","--dns-cloudflare","--dns-cloudflare-credentials",str(credential),"--dns-cloudflare-propagation-seconds","60","--cert-name",DOMAIN,"-d",DOMAIN,"--keep-until-expiring"],240)
+    certificate_path=pathlib.Path("/etc/letsencrypt/live")/DOMAIN/"fullchain.pem"
+    certificate_fresh=certificate_path.is_file() and subprocess.run(["openssl","x509","-checkend","2592000","-noout","-in",str(certificate_path)],capture_output=True,timeout=30).returncode==0
+    if not certificate_fresh:
+        run(["certbot","certonly","--non-interactive","--dns-cloudflare","--dns-cloudflare-credentials",str(credential),"--dns-cloudflare-propagation-seconds","60","--cert-name",DOMAIN,"-d",DOMAIN,"--keep-until-expiring"],240)
     config=pathlib.Path("/etc/nginx/sites-available")/DOMAIN
     enabled=pathlib.Path("/etc/nginx/sites-enabled")/DOMAIN
     marker="# Managed exclusively by Matrix USSD Gateway\n"
