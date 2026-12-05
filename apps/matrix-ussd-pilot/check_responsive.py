@@ -54,7 +54,8 @@ def main(releases):
                 with gateway.db() as connection:
                     connection.execute('INSERT INTO results VALUES(?,?,?,?,?,?)',('responsive-fixture','fixture-device','*120#','received','Responsive acceptance fixture. No SIM request.',0))
                 page.reload();page.set_viewport_size({'width':320,'height':844})
-                assert not page.evaluate('document.documentElement.scrollWidth>innerWidth')
+                page.screenshot(path=str(output/'admin-mobile.png'),full_page=True)
+                assert not page.evaluate('document.documentElement.scrollWidth>innerWidth'),page.locator('body *').evaluate_all('(els)=>els.filter(e=>e.getBoundingClientRect().right>innerWidth+1).map(e=>({tag:e.tagName,cls:e.className,right:e.getBoundingClientRect().right})).slice(0,12)')
                 assert page.locator('.results td.response').inner_text().startswith('Responsive acceptance fixture')
                 page.screenshot(path=str(output/'admin-mobile.png'),full_page=True)
                 page.get_by_role('button',name='Sign out').click()
