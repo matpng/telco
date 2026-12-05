@@ -21,14 +21,14 @@ def main(releases):
                 context=browser.new_context();page=context.new_page()
                 failures=[]
                 page.on('pageerror',lambda error:failures.append(str(error)))
-                routes=['/','/download','/features','/guide','/help','/privacy','/terms','/cookies','/accessibility','/about','/admin']
+                routes=['/','/download','/features','/guide','/help','/privacy','/terms','/cookies','/accessibility','/about','/admin','/vouchers']
                 for width in (320,390,768,1440):
                     page.set_viewport_size({'width':width,'height':900})
                     for route in routes:
                         response=page.goto(origin+route)
                         assert response.status==200,(width,route,response.status)
                         assert page.locator('h1').count()==1,(width,route,'heading')
-                        assert not page.evaluate('document.documentElement.scrollWidth>innerWidth'),(width,route,'overflow')
+                        assert not page.evaluate('document.documentElement.scrollWidth>innerWidth'),(width,route,'overflow',page.locator('body *').evaluate_all('(els)=>els.filter(e=>e.getBoundingClientRect().right>innerWidth+1).map(e=>({tag:e.tagName,cls:e.className,right:e.getBoundingClientRect().right})).slice(0,12)'))
                     print('PASS: all public routes, width',width)
                 page.set_viewport_size({'width':390,'height':844});page.goto(origin+'/')
                 page.locator('.mobile-menu summary').click();page.locator('.mobile-links').get_by_role('link',name='Downloads').click()
