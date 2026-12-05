@@ -121,9 +121,8 @@ TasksMax=64
 WantedBy=multi-user.target
 """)
     unit_path.chmod(0o644)
-    run(["systemctl","daemon-reload"])
-    run(["systemctl","enable",UNIT])
-    run(["systemctl","restart",UNIT])
+    run(["systemctl","--no-reload","enable",UNIT],120)
+    run(["systemctl","restart",UNIT],120)
     for attempt in range(30):
         try:
             with urllib.request.urlopen("http://127.0.0.1:18080/healthz",timeout=3) as r: assert json.load(r)["status"]=="ok"
@@ -167,7 +166,7 @@ server {
     try:
         config.write_text(template);config.chmod(0o644)
         if newly_enabled:enabled.symlink_to(config)
-        run(["nginx","-t"]);run(["systemctl","reload","nginx"])
+        run(["nginx","-t"]);run(["systemctl","reload","nginx"],120)
         for attempt in range(15):
             try:
                 run(["curl","-fsS","--max-time","6","--resolve",DOMAIN+":443:127.0.0.1",ORIGIN+"/healthz"]);break
