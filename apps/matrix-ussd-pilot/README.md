@@ -1,8 +1,13 @@
-# Matrix USSD web pilot
-Isolated from TelcoCredit's existing corporate top-up application. This is an HTTPS-only pilot, not a production-certified service.
-1. Copy .env.example to .env and configure independent high-entropy secrets. Do not commit .env. Do not reuse TelcoCredit's seed credentials.
-2. Run docker compose up -d --build in this folder. Check curl http://127.0.0.1:18080/healthz.
-3. Configure an existing HTTPS reverse proxy to forward ussd.matrixpng.net to 127.0.0.1:18080. Verify origin TLS before configuring Cloudflare DNS; do not replace unrelated virtual hosts or global TLS settings.
-4. Admin is /admin. API POST /api/results accepts bearer DEVICE_TOKEN and JSON id,device,command,status,response (all strings). Only enquiry codes are accepted. No remote execution is implemented.
-5. Before publishing APKs, verify with Android apksigner and independently compare the signing certificate fingerprint with the approved key. Generate SHA-256 and place the APK and a JSON manifest in the persistent /data/releases directory: file, version, versionCode (integer), sha256, notes. Only the latest three distinct version codes with matching files and hashes are displayed. Release directory must be writable only by authorised release operators.
-6. Verify live HTTP, HTTPS, login, logout, authenticated API, denied unauthenticated API, APK checksum, and all three carriers. Back up SQLite data. Do not enable real subscriber results until retention, per-device credentials, rate limits, and privacy terms are reviewed.
+# Matrix USSD Gateway
+
+Public homepage, Android release downloads, administrator login and per-device enquiry API for https://ussd.matrixpng.net. This service is isolated from TelcoCredit; it never starts its seeded accounts, databases, workers or top-up engine.
+
+Run `python3 test_gateway.py` for HTTP acceptance checks. Runtime uses Python 3.12 standard library. Use a separate Compose project `matrix-ussd`, loopback port 18080 and persistent volume. Configure PUBLIC_ORIGIN, a high-entropy ADMIN_PASSWORD and the approved RELEASE_CERTIFICATE_SHA256 in a private .env. Keep the existing host Nginx on ports 80/443 and add only the ussd.matrixpng.net virtual host. Verify origin TLS before changing the single Cloudflare DNS record. Preserve other virtual hosts, records, containers and volumes.
+
+The administrator signs in at /admin, creates a token per phone and can revoke each independently. Tokens are shown once; the server stores only token hashes. Android stores its token with Keystore encryption. GET /api/device checks enrollment. POST /api/results accepts bearer authentication and JSON strings id,command,status,response. The server supplies the enrolled device identity. Identical retries are idempotent; conflicting contents return 409. Only supported enquiry codes and statuses are accepted. Sharing requires an explicit action in the phone app. No remote purchases, transfers, automatic financial retries or background SMS collection are enabled.
+
+Publish APKs with publish.py, which verifies package, signature and the pinned certificate before computing SHA-256. The latest three distinct verified version codes appear on /download and /api/releases. Release files must be writable only by release operators.
+
+The recovered 0.3.0 prototype, 0.4.0 integration and 0.4.1 history migration fix are separate preview source snapshots being compiled on 5 December 2026. These are new preview builds, not pre-existing historical releases; expose them only after compilation, signature verification and acceptance succeed. The dedicated package net.matrixpng.ussd is separate from the preserved older com.example.ussdhelperpng app in matpng/ussd.
+
+Physical Digicel, Vodafone and Telikom testing, dual-SIM routing, actual carrier responses and installation updates on real phones remain required before carrier certification. Emulator checks verify native launch, installation upgrades and SQLite migration. Back up the persistent data volume and signing identity. Sessions expire after one hour; maintain server and reverse proxy security updates.
