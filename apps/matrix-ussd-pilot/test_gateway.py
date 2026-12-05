@@ -1,5 +1,6 @@
 """HTTP integration checks run against a temporary server and database."""
 import http.client, importlib.util, json, re, tempfile, threading, unittest
+from unittest.mock import patch
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -63,6 +64,25 @@ class GatewayHTTPTest(unittest.TestCase):
         self.assertEqual(self.request("POST","/api/results",json.dumps(result),authorization)[0],401)
         self.assertEqual(self.request("POST","/logout","",admin)[0],303)
         self.assertIn("Administrator login",self.request("GET","/admin",headers=admin)[2])
+    def test_release_hashing_is_cached_and_changes_are_rejected(self):
+        old_certificate=gateway.CERTIFICATE
+        gateway.CERTIFICATE="a"*64
+        apk=gateway.DATA/"releases"/"cache-test.apk"
+        manifest=gateway.DATA/"releases"/"cache-test.json"
+        try:
+            apk.write_bytes(b"isolated release verification fixture")
+            manifest.write_text(json.dumps({"file":apk.name,"package":"net.matrixpng.ussd","certificateSha256":gateway.CERTIFICATE,"versionCode":99,"sha256":gateway.hashlib.sha256(apk.read_bytes()).hexdigest()}))
+            with patch.object(gateway.hashlib,"file_digest",wraps=gateway.hashlib.file_digest) as hashing:
+                self.assertEqual(len(gateway.releases()),1)
+                self.assertEqual(len(gateway.releases()),1)
+                self.assertEqual(hashing.call_count,1)
+                apk.write_bytes(b"changed without updating approved receipt")
+                self.assertEqual(gateway.releases(),[])
+                self.assertEqual(hashing.call_count,2)
+        finally:
+            apk.unlink(missing_ok=True);manifest.unlink(missing_ok=True)
+            gateway.CERTIFICATE=old_certificate
+
     def test_downloads_do_not_invent_releases(self):
         self.assertEqual(json.loads(self.request("GET","/api/releases")[2]),{"releases":[]})
         self.assertEqual(self.request("GET","/download/not-real.apk")[0],404)

@@ -26,7 +26,7 @@ def device(authorization):
     with db() as c:
         row=c.execute("SELECT id,name FROM devices WHERE token_hash=? AND revoked=0",(digest,)).fetchone()
     return row
-def releases():
+def _verified_releases():
     result=[]
     for p in (DATA/"releases").glob("*.json"):
         try:
@@ -44,6 +44,26 @@ def releases():
     for code,d in sorted(result,key=lambda x:x[0],reverse=True):
         if code not in unique: unique[code]=d
     return list(unique.values())[:3]
+RELEASE_LOCK=threading.Lock()
+RELEASE_CACHE_KEY=None
+RELEASE_CACHE=[]
+def releases():
+    # Hash once per actual file change, not once per visitor. Include inode and
+    # change time so replacing a file without changing its length invalidates it.
+    global RELEASE_CACHE_KEY,RELEASE_CACHE
+    with RELEASE_LOCK:
+        fingerprint=[]
+        for p in sorted((DATA/"releases").glob("*")):
+            if p.suffix not in (".apk",".json"): continue
+            try:
+                stat=p.lstat()
+                fingerprint.append((p.name,stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns))
+            except OSError: continue
+        key=(str(DATA.resolve()),CERTIFICATE,tuple(fingerprint))
+        if key!=RELEASE_CACHE_KEY:
+            RELEASE_CACHE=_verified_releases()
+            RELEASE_CACHE_KEY=key
+        return [dict(item) for item in RELEASE_CACHE]
 class H(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
