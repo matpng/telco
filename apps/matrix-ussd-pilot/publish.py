@@ -4,9 +4,9 @@ from pathlib import Path
 
 def publish(apk, destination, certificate, notes, apksigner="apksigner", aapt="aapt"):
     verification = subprocess.check_output([apksigner, "verify", "--verbose", "--print-certs", str(apk)], text=True)
-    fingerprints = re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)", verification)
+    fingerprints = re.findall(r"(?m)^(?:Signer #\d+|V\d+(?:\.\d+)? Signer):? certificate SHA-256 digest: ([0-9a-fA-F]{64})\s*$", verification)
     expected = certificate.replace(":", "").lower()
-    if len(fingerprints) != 1 or fingerprints[0].lower() != expected:
+    if set(x.lower() for x in fingerprints) != {expected} or not re.search(r"Number of signers:\s*1\b", verification):
         raise ValueError("APK signing certificate differs from the pinned release certificate")
     badging = subprocess.check_output([aapt, "dump", "badging", str(apk)], text=True)
     match = re.search(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging)
