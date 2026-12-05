@@ -175,4 +175,4 @@ if __name__=="__main__":
     if len(PASSWORD)<16 or not ORIGIN.startswith("https://"): raise SystemExit("Configure a strong admin password and HTTPS origin")
     DATA.mkdir(parents=True,exist_ok=True)
     (DATA/"releases").mkdir(exist_ok=True)
-    ThreadingHTTPServer(("0.0.0.0",8080),H).serve_forever()
+    ThreadingHTTPServer((os.getenv("BIND_HOST","0.0.0.0"),int(os.getenv("PORT","8080"))),H).serve_forever()
