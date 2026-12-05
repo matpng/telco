@@ -90,9 +90,9 @@ def main(source):
     for route,filename in routes.items():
         kind='application/json' if filename.endswith('.json') else 'text/html'
         for location in ([route,'/download/'] if route=='/download' else [route]):
-            locations.append(' location = '+location+' {\n  alias '+str(PUBLIC/'current'/filename)+';\n  types {}\n  default_type '+kind+';\n'+common+'  add_header Cache-Control "public, max-age=30, must-revalidate" always;\n  add_header Content-Security-Policy "default-src \'none\'; style-src \'unsafe-inline\'; form-action \'self\'; frame-ancestors \'none\'" always;\n }\n')
+            locations.append(' location = '+location+' {\n  root '+str(PUBLIC/'current')+';\n  try_files /'+filename+' =404;\n  types {}\n  default_type '+kind+';\n'+common+'  add_header Cache-Control "public, max-age=30, must-revalidate" always;\n  add_header Content-Security-Policy "default-src \'none\'; style-src \'unsafe-inline\'; form-action \'self\'; frame-ancestors \'none\'" always;\n }\n')
     for item in releases:
-        locations.append(' location = /download/'+item['file']+' {\n  alias '+str(PUBLIC/'current'/'apks'/item['file'])+';\n  types {}\n  default_type application/vnd.android.package-archive;\n'+common+'  add_header Cache-Control "public, max-age=31536000, immutable" always;\n  add_header Content-Disposition \'attachment; filename="'+item['file']+'"\' always;\n }\n')
+        locations.append(' location = /download/'+item['file']+' {\n  root '+str(PUBLIC/'current')+';\n  try_files /apks/'+item['file']+' =404;\n  types {}\n  default_type application/vnd.android.package-archive;\n'+common+'  add_header Cache-Control "public, max-age=31536000, immutable" always;\n  add_header Content-Disposition \'attachment; filename="'+item['file']+'"\' always;\n }\n')
     template='''# Managed exclusively by Matrix USSD Gateway
 server {
  listen 80; listen [::]:80;
@@ -107,6 +107,7 @@ server {
  ssl_protocols TLSv1.2 TLSv1.3;
  add_header Strict-Transport-Security "max-age=2592000" always;
  charset utf-8;
+ error_log /var/log/nginx/matrix-ussd-error.log warn;
  sendfile on;
  client_max_body_size 32k;
 '''+''.join(locations)+''' location / {
@@ -127,7 +128,12 @@ server {
         run(['nginx','-t']);run(['systemctl','reload','nginx'],120)
         # Static pages become available before restarting only the small private API.
         for route in ('/','/download','/privacy','/api/releases'):
-            print('Static check',route,run(['curl','-fsS','-o','/dev/null','--max-time','10','--resolve',DOMAIN+':443:127.0.0.1','-w','%{http_code} %{time_total}','https://'+DOMAIN+route]).strip(),flush=True)
+            for attempt in range(20):
+                headers=run(['curl','-fsS','-D','-','-o','/dev/null','--max-time','10','--resolve',DOMAIN+':443:127.0.0.1','https://'+DOMAIN+route])
+                if 'cache-control: public' in headers.lower():break
+                if attempt==19:raise RuntimeError('New static routing did not become active: '+route)
+                time.sleep(0.5)
+            print('PASS: static delivery active',route,flush=True)
         switch(ROOT/'current',backend)
         run(['systemctl','restart',UNIT],120)
         for attempt in range(90):
@@ -157,9 +163,12 @@ server {
         assert request('GET','/api/device')[0]==401
         for iteration in range(3):
             for route in ('/','/download','/privacy','/api/releases','/healthz'):
+                print('Checking response',iteration,route,flush=True)
                 measurement=run(['curl','-fsS','-o','/dev/null','--max-time','10','--resolve',DOMAIN+':443:127.0.0.1','-w','%{http_code} %{time_total}','https://'+DOMAIN+route]).strip()
                 print('PASS response',iteration,route,measurement,flush=True)
     except Exception:
+        error_log=pathlib.Path('/var/log/nginx/matrix-ussd-error.log')
+        if error_log.is_file():print(error_log.read_text()[-4000:],flush=True)
         config.write_text(old_config)
         if previous_public:switch(PUBLIC/'current',previous_public)
         switch(ROOT/'current',previous_backend)
