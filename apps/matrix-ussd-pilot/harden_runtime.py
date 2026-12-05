@@ -62,7 +62,7 @@ def main(source):
         shutil.copyfile(data/'releases'/item['file'],destination);destination.chmod(0o644)
     sys.path.insert(0,str(source))
     import server
-    server.releases=lambda:[dict(item) for item in releases]
+    server.releases=lambda:[server.release_details(item) for item in releases]
     class Export(server.H):
         def __init__(self,path):self.path=path;self.output=None
         def view(self,title,body,status=200):

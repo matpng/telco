@@ -2,7 +2,7 @@ import os, time, secrets, hashlib, hmac, json, html, sqlite3, re, threading
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs
-from web_ui import page, home, release_cards, content_page, head, login, format_time
+from web_ui import page, home, release_cards, release_details, content_page, head, login, format_time
 
 DATA=Path(os.getenv("DATA_DIR","data"))
 ORIGIN=os.getenv("PUBLIC_ORIGIN","https://ussd.matrixpng.net").rstrip("/")
@@ -63,7 +63,7 @@ def releases():
         if key!=RELEASE_CACHE_KEY:
             RELEASE_CACHE=_verified_releases()
             RELEASE_CACHE_KEY=key
-        return [dict(item) for item in RELEASE_CACHE]
+        return [release_details(item) for item in RELEASE_CACHE]
 class H(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -100,7 +100,7 @@ class H(BaseHTTPRequestHandler):
         path=urlsplit(self.path).path
         if path=="/": return self.view("Mobile enquiries, made simpler",home(releases()))
         if path in ("/download","/download/"):
-            return self.view("Android downloads",head("Android downloads","Your next enquiry<br>starts here.","Download the latest signed preview. The previous two releases are here if you need them.")+"<section>"+self.cards()+"</section><section class='notice warning'><strong>Before you install.</strong> Android 8.0+ is required. Use authorised test SIMs; physical carrier testing is pending. Install updates over the existing app to keep local history.</section><div class='actions'><a class='btn secondary' href='/guide#install'>Installation guide →</a><a class='btn secondary' href='/privacy'>Read the privacy notice →</a></div>")
+            return self.view("Android downloads",head("Android downloads","Your next enquiry<br>starts here.","Download the latest signed Android app. The previous two releases are here if you need them.")+"<section>"+self.cards()+"</section><section class='notice warning'><strong>Before you install.</strong> Android 8.0+ is required. Install updates over the existing app to keep local history.</section><div class='actions'><a class='btn secondary' href='/guide#install'>Installation guide →</a><a class='btn secondary' href='/privacy'>Read the privacy notice →</a></div>")
         content=content_page(path)
         if content: return self.view(*content)
         if path.startswith("/download/"):
@@ -181,7 +181,7 @@ class H(BaseHTTPRequestHandler):
                 values=[d["id"],current[0]+":"+current[1],d["command"],d["status"],d["response"]]
                 if any(not isinstance(v,str) for v in values) or any(len(v)>128 for v in values[:4]) or len(values[4])>8192: return self.send(400,"Invalid fields")
                 if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}",values[0]) or values[3] not in ("received","failed","timeout","menu_observed"): return self.send(400,"Invalid fields")
-                if values[2] not in ("*120#","*124#","*130#","*100#","*999#"): return self.send(400,"Command not allowed for pilot")
+                if values[2] not in ("*120#","*124#","*130#","*100#","*999#"): return self.send(400,"Unsupported enquiry command")
                 values[0]=current[0]+":"+values[0]
                 with db() as c:
                     prior=c.execute("SELECT device,command,status,response FROM results WHERE id=?",(values[0],)).fetchone()
