@@ -96,6 +96,8 @@ def main(source,apks):
     data=ROOT/"data";data.mkdir(exist_ok=True);os.chown(data,account.pw_uid,account.pw_gid);data.chmod(0o700)
     releases=data/"releases";releases.mkdir(exist_ok=True);os.chown(releases,account.pw_uid,account.pw_gid)
     for item in manifests:
+        existing=releases/item["file"]
+        assert not existing.exists() or hashlib.file_digest(open(existing,"rb"),"sha256").hexdigest()==item["sha256"],"Published versionCode already has a different APK"
         for filename in (item["file"],item["file"]+".json"):
             shutil.copy2(apks/filename,releases/filename);os.chown(releases/filename,account.pw_uid,account.pw_gid)
     release=ROOT/"releases"/stamp;release.mkdir(parents=True)
