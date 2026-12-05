@@ -1,0 +1,20 @@
+name: Validate isolated Matrix USSD backend
+on:
+  push:
+    branches: [matrix-ussd-web-pilot]
+    paths: ['apps/matrix-ussd-pilot/**', '.github/workflows/matrix-ussd.yml']
+  pull_request:
+    paths: ['apps/matrix-ussd-pilot/**', '.github/workflows/matrix-ussd.yml']
+permissions: {contents: read}
+jobs:
+  gateway:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - name: Test real HTTP authentication, enrollment, revocation, idempotency and release filtering
+        run: python3 apps/matrix-ussd-pilot/test_gateway.py
+      - name: Check production and publication scripts compile
+        run: python3 -m py_compile apps/matrix-ussd-pilot/server.py apps/matrix-ussd-pilot/publish.py apps/matrix-ussd-pilot/deploy_vps.py
