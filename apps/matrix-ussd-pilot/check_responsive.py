@@ -21,7 +21,8 @@ def main(releases):
         try:
             with sync_playwright() as p:
                 browser=p.chromium.launch(headless=True,**({'executable_path':os.environ['BROWSER_BIN']} if os.getenv('BROWSER_BIN') else {}))
-                context=browser.new_context(ignore_https_errors=True) # Isolated localhost test certificate only.;page=context.new_page()
+                context=browser.new_context(ignore_https_errors=True) # Isolated localhost test certificate only.
+                page=context.new_page()
                 failures=[]
                 page.on('pageerror',lambda error:failures.append(str(error)))
                 routes=['/','/download','/features','/guide','/help','/privacy','/terms','/cookies','/accessibility','/about','/admin','/vouchers']
