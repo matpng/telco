@@ -6,7 +6,7 @@ Live site: https://ussd.matrixpng.net/ · [Downloads](https://ussd.matrixpng.net
 
 The interface uses server-rendered semantic HTML and modern responsive CSS, with no client JavaScript bundle, remote fonts or analytics. It includes Features, Getting started, Voucher top-ups, Help, About, Privacy, Terms, Cookies and Accessibility pages. Layouts reflow from 320 pixels to desktop, follow system dark appearance and reduced-motion settings, and offer keyboard navigation, a skip link and large touch targets.
 
-The existing VPS at 76.13.190.157 runs `matrix-ussd-gateway.service` as `matrixussd-gw` on 127.0.0.1:18080 behind its own Nginx virtual host. Limits are 25% CPU, 128 MB memory and 64 tasks. Active application files are `server.py` and `web_ui.py`. Data, private configuration, releases, backups and the deployment receipt are under `/opt/matrix-ussd-gateway`. The accepted functional source is telco commit `583728f63f23c396bcd6b759298c8ffb11768a70`.
+The existing VPS at 76.13.190.157 runs `matrix-ussd-gateway.service` as `matrixussd-gw` on 127.0.0.1:18080 behind its own Nginx virtual host. Limits are 25% CPU, 128 MB memory and 64 tasks. Active application files are `server.py` and `web_ui.py`. Data, private configuration, releases, backups and the deployment receipt are under `/opt/matrix-ussd-gateway`. The accepted functional source is telco commit `57c48fe6282f6ba28a3779fade5a0ddaff17297a`.
 
 Only the USSD service, its virtual host and its Cloudflare DNS name are managed by `deploy_host.py`. The existing Cloudflare API credential and Let's Encrypt DNS-01 configuration provide DNS and HTTPS. Existing hosted applications, unrelated DNS/Nginx configuration and containers are preserved. Docker is not used by this deployment; the shared host's previously stalled Docker control path is left untouched. The Compose and Docker scripts are alternative historical deployment options.
 
@@ -39,3 +39,11 @@ Physical camera, carrier redemption, SMS confirmation and dual-SIM testing remai
 Monitor `systemctl status matrix-ussd-gateway`, `journalctl -u matrix-ussd-gateway` and `/healthz`. Back up the SQLite database using its backup API, private runtime configuration, release metadata/APKs and the signing identity. Clearing phone history does not erase server copies; clearing app storage removes its local voucher duplicate guard.
 
 Accepted live publication: [https://github.com/matpng/auth247/actions/runs/47580884673](https://github.com/matpng/auth247/actions/runs/47580884673). All three public APK bodies were independently downloaded and checked against their published SHA-256 values. The live Android device enrolled, uploaded idempotently and was revoked afterward.
+
+## Timeout recovery
+
+A 504 investigation found the busy shared host repeatedly hashing the 43.7 MB OCR APK during homepage/download requests. The API now caches verification by inode, size, modification time and change time, and rejects modified files when that fingerprint changes. Three integration tests cover this behavior and the existing authenticated flows.
+
+Public HTML, release metadata and the three approved APKs are now generated once at publication under `/var/www/matrix-ussd-public/current` and served directly by this hostname's Nginx configuration. APK delivery is immutable and supports Nginx's normal static-file handling. The small isolated Python service continues to handle administrator sessions, device authentication, enquiry ingestion and actual backend health.
+
+`harden_runtime.py` validates existing APK receipts, snapshots only the gateway's configuration, switches public files atomically, checks administrator/API behavior and preserves other virtual hosts, the Nginx master, DNS and containers. Future manual publication invokes this step as well. Recovery acceptance: https://github.com/matpng/auth247/actions/runs/47582981793. Repeated external page checks returned HTTP 200 in approximately 0.9–2.6 seconds despite the host load remaining above 100. Physical SIM acceptance remains separate.
