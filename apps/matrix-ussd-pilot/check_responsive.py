@@ -1,5 +1,5 @@
 """Browser acceptance against an isolated server and genuine signed release fixtures."""
-import contextlib, http.client, json, os, pathlib, shutil, tempfile, threading
+import contextlib, http.client, json, os, pathlib, shutil, tempfile, threading, ssl, subprocess
 from urllib.parse import urlencode
 from playwright.sync_api import sync_playwright
 import server as gateway
@@ -13,12 +13,15 @@ def main(releases):
         gateway.CERTIFICATE='1bba66776a16d383f8b60913e8f4015fa858cddf496d99105e6ff803b55030ce'
         gateway.PASSWORD='isolated-browser-acceptance-password'
         http=gateway.ThreadingHTTPServer(('127.0.0.1',0),gateway.H)
-        origin='http://127.0.0.1:'+str(http.server_port);gateway.ORIGIN=origin
+        certificate=pathlib.Path(temp)/'localhost.crt';key=pathlib.Path(temp)/'localhost.key'
+        subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-keyout',str(key),'-out',str(certificate),'-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1'],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(certificate,key);http.socket=tls.wrap_socket(http.socket,server_side=True)
+        origin='https://127.0.0.1:'+str(http.server_port);gateway.ORIGIN=origin
         threading.Thread(target=http.serve_forever,daemon=True).start()
         try:
             with sync_playwright() as p:
                 browser=p.chromium.launch(headless=True,**({'executable_path':os.environ['BROWSER_BIN']} if os.getenv('BROWSER_BIN') else {}))
-                context=browser.new_context();page=context.new_page()
+                context=browser.new_context(ignore_https_errors=True) # Isolated localhost test certificate only.;page=context.new_page()
                 failures=[]
                 page.on('pageerror',lambda error:failures.append(str(error)))
                 routes=['/','/download','/features','/guide','/help','/privacy','/terms','/cookies','/accessibility','/about','/admin','/vouchers']

@@ -34,6 +34,7 @@ class GatewayHTTPTest(unittest.TestCase):
         status,headers,_=self.request("POST","/login",password,{"Origin":gateway.ORIGIN})
         self.assertEqual(status,303)
         self.assertIn("Secure; HttpOnly; SameSite=Strict",headers["Set-Cookie"])
+        self.assertEqual(headers["Referrer-Policy"],"same-origin")
         cookie=headers["Set-Cookie"].split(";")[0]
         admin={"Origin":gateway.ORIGIN,"Cookie":cookie}
         self.assertEqual(self.request("POST","/admin/devices",urlencode({"name":"Test device"}))[0],403)
