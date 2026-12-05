@@ -1,46 +1,41 @@
 # Matrix USSD Gateway
 
-Live pilot: https://ussd.matrixpng.net/ · [Downloads](https://ussd.matrixpng.net/download) · [Administration](https://ussd.matrixpng.net/admin).
+Live site: https://ussd.matrixpng.net/ · [Downloads](https://ussd.matrixpng.net/download) · [Administration](https://ussd.matrixpng.net/admin) · [Voucher guide](https://ussd.matrixpng.net/vouchers).
 
-This standalone service is isolated from TelcoCredit. Its seeded accounts, databases, workers and top-up engine are not deployed.
+## Website and runtime
 
-## Active deployment
+The interface uses server-rendered semantic HTML and modern responsive CSS, with no client JavaScript bundle, remote fonts or analytics. It includes Features, Getting started, Voucher top-ups, Help, About, Privacy, Terms, Cookies and Accessibility pages. Layouts reflow from 320 pixels to desktop, follow system dark appearance and reduced-motion settings, and offer keyboard navigation, a skip link and large touch targets.
 
-The existing VPS at 76.13.190.157 runs `matrix-ussd-gateway.service` as the dedicated unprivileged `matrixussd-gw` user. Python 3.12 serves only 127.0.0.1:18080 behind the existing Nginx. The service is limited to 25% CPU, 128 MB memory and 64 tasks. Docker is not used for this active deployment: its existing daemon metadata requests were stalled, so existing containers were left untouched.
+The existing VPS at 76.13.190.157 runs `matrix-ussd-gateway.service` as `matrixussd-gw` on 127.0.0.1:18080 behind its own Nginx virtual host. Limits are 25% CPU, 128 MB memory and 64 tasks. Active application files are `server.py` and `web_ui.py`. Data, private configuration, releases, backups and the deployment receipt are under `/opt/matrix-ussd-gateway`. The accepted functional source is telco commit `583728f63f23c396bcd6b759298c8ffb11768a70`.
 
-Runtime files are under `/opt/matrix-ussd-gateway`:
+Only the USSD service, its virtual host and its Cloudflare DNS name are managed by `deploy_host.py`. The existing Cloudflare API credential and Let's Encrypt DNS-01 configuration provide DNS and HTTPS. Existing hosted applications, unrelated DNS/Nginx configuration and containers are preserved. Docker is not used by this deployment; the shared host's previously stalled Docker control path is left untouched. The Compose and Docker scripts are alternative historical deployment options.
 
-- `current`: symlink to the deployed release; the accepted application source is telco commit `0e6665a6948d7126b0e407503807512b03683798`.
-- `runtime.env`: private configuration; `data/results.sqlite3` and `data/releases`: persistent database and APKs.
-- `administrator-access.txt`: root-only administrator access instructions.
-- `deployment-receipt.json` and `backups/`: acceptance receipt and ingress/DNS snapshots.
+## Devices and privacy
 
-`deploy_host.py` configures only this service, its own Nginx virtual host and the single Cloudflare DNS name. Existing API credentials configure the DNS-only A record. Let's Encrypt HTTPS uses DNS-01 with automatic certificate renewal and an Nginx reload hook. Acceptance checks compare unrelated DNS records and Nginx hashes and preserve the Nginx master and existing containers. `deploy_vps.py` and Compose are alternative deployment options, not the active runtime.
+Administrators create a separate token per phone, shown once. Tokens are hashed on the server and encrypted with Android Keystore on the phone. Bearer `GET /api/device` verifies enrollment; `POST /api/results` accepts supported account enquiry results, supplies the enrolled device identity and rejects conflicting retries. Sharing requires an explicit action. The administrator password is separate and unchanged by website updates.
 
-Back up the persistent database, release files, runtime configuration and private signing identity. Use SQLite's backup API for a consistent live database copy. Check `systemctl status matrix-ussd-gateway`, `journalctl -u matrix-ussd-gateway` and `/healthz` for this service. The shared VPS has high background load and a stalled Docker control path; this deployment did not restart or repair other workloads.
+Browser sign-in uses an HTTPS-only session cookie and strict same-origin POST checks. The response referrer policy is `same-origin`, preserving browser form origin information while suppressing cross-origin referrers. Logout invalidates the session. Administrator times use Papua New Guinea time.
 
-## Administrator and device flow
+Voucher photos, complete PINs and redemption requests never go to this backend. Voucher redemption happens on the Android phone after PIN/SIM review. Only ordinary supported account enquiries can be shared.
 
-Sign in at `/admin` using the separately delivered private password. Create a token for each phone and enter it in the native app's gateway settings. Tokens are displayed once; the server stores only SHA-256 hashes and Android stores its token with Keystore encryption. Revoke phones independently from administration.
+## Genuine Android releases
 
-Bearer-authenticated `GET /api/device` checks enrollment. `POST /api/results` accepts JSON strings `id, command, status, response`; the server supplies the authenticated device identity. Identical retries are idempotent and conflicting contents return 409. Only supported enquiry codes and statuses are accepted. Sharing requires an explicit action in the phone app. Admin sessions expire after one hour.
+The latest three distinct signed version codes appear at `/download` and `/api/releases`:
 
-## Signed Android downloads
-
-The dedicated package is `net.matrixpng.ussd`, separate from the preserved older `com.example.ussdhelperpng` app in matpng/ussd. Three distinct preview snapshots were compiled and signed:
-
-| Version | Version code | Source behavior |
+| Version | Code | Behavior |
 | --- | --- | --- |
-| 0.3.0-preview | 3 | Recovered native enquiry prototype |
-| 0.4.0-preview | 4 | Encrypted device enrollment and manual result sharing |
+| 0.6.0-preview | 7 | On-device photo OCR, voucher PIN/SIM review, self-top-up commands and duplicate protection |
+| 0.5.0-preview | 6 | Modern Enquiries, searchable message-style History, Settings and light/dark appearance |
 | 0.4.1-preview | 5 | Upgrade-safe history and stable upload identifiers |
 
-These are newly built previews, not historical production releases. All share certificate SHA-256 `1bba66776a16d383f8b60913e8f4015fa858cddf496d99105e6ff803b55030ce`. The private key is retained outside Git and artifacts. `publish.py` verifies the package and pinned signing certificate before computing checksums. `/download` and `/api/releases` expose the latest three verified version codes.
+All use `net.matrixpng.ussd` and the same privately retained release identity. Certificate SHA-256: `1bba66776a16d383f8b60913e8f4015fa858cddf496d99105e6ff803b55030ce`. `publish.py` verifies actual signatures, package names and checksums. Published version codes cannot be overwritten with different APK bytes. These are genuine newly compiled previews rather than invented historical production releases.
 
-## Verification and limits
+## Verification and operations
 
-`python3 test_gateway.py` passes HTTP integration checks for administrator sessions, origin enforcement, enrollment, hashed tokens, revocation, authenticated identity, idempotency, conflicts, escaping and release filtering.
+HTTP integration tests cover administrator sessions, origin enforcement, device enrollment/revocation, authenticated identity, idempotency, escaping and release filtering. Browser acceptance covers all public pages at 320/390/768/1440 pixels, mobile navigation, dark appearance, actual HTTPS administrator forms, mobile results and logout. Android acceptance covers signed upgrades, native navigation, larger text, history migration/search, bundled OCR, duplicate protection, PIN redaction and live gateway enrollment/upload/revocation.
 
-Public HTTPS acceptance passed for administrator login/logout, device enrollment/revocation, result upload and all three APK downloads with matching SHA-256. Android API 34 emulator checks passed signed installation upgrades 3 → 4 → 5, launch, legacy SQLite migration and stable identifiers. The actual native client also enrolled over public HTTPS, uploaded a result twice successfully, and its disposable device was revoked afterward.
+Physical camera, carrier redemption, SMS confirmation and dual-SIM testing remain pending. No carrier certification is claimed. See the native repository's `PHYSICAL_ACCEPTANCE.md`.
 
-Physical Digicel, Vodafone and Telikom tests, dual-SIM routing, handset dialogs, SMS-returned balances and real carrier responses remain pending. No carrier certification is claimed. Interactive menus remain manual where routing is uncertain. Purchases, transfers, automatic financial retries and background SMS collection are not enabled.
+Monitor `systemctl status matrix-ussd-gateway`, `journalctl -u matrix-ussd-gateway` and `/healthz`. Back up the SQLite database using its backup API, private runtime configuration, release metadata/APKs and the signing identity. Clearing phone history does not erase server copies; clearing app storage removes its local voucher duplicate guard.
+
+Accepted live publication: [https://github.com/matpng/auth247/actions/runs/47580884673](https://github.com/matpng/auth247/actions/runs/47580884673). All three public APK bodies were independently downloaded and checked against their published SHA-256 values. The live Android device enrolled, uploaded idempotently and was revoked afterward.
