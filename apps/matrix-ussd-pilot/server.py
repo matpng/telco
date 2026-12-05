@@ -2,6 +2,7 @@ import os, time, secrets, hashlib, hmac, json, html, sqlite3, re, threading
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit, parse_qs
+from web_ui import page, home, release_cards, content_page, head, login, format_time
 
 DATA=Path(os.getenv("DATA_DIR","data"))
 ORIGIN=os.getenv("PUBLIC_ORIGIN","https://ussd.matrixpng.net").rstrip("/")
@@ -43,9 +44,6 @@ def releases():
     for code,d in sorted(result,key=lambda x:x[0],reverse=True):
         if code not in unique: unique[code]=d
     return list(unique.values())[:3]
-def page(title,body):
-    return ('<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+esc(title)+' | Matrix USSD</title><style>'
-    'body{margin:0;background:#f3f7f6;color:#12332d;font:16px system-ui}main,nav{max-width:1000px;margin:auto;padding:24px}nav{display:flex;flex-wrap:wrap;justify-content:space-between;gap:18px}a{color:#006959}h1{font-size:clamp(2rem,5vw,3.5rem);line-height:1.08}section{background:white;padding:24px;border:1px solid #dce6e2;border-radius:16px;margin:16px 0;overflow:auto}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}button,input{font:inherit;padding:12px}button{background:#006959;color:white;border:0;border-radius:8px}td,th{text-align:left;padding:12px;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse}small{overflow-wrap:anywhere}</style></head><body><nav><a href="/">Matrix USSD Gateway</a><div><a href="/download">Downloads</a> · <a href="/admin">Admin</a></div></nav><main>'+body+'<footer><a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></footer></main></body></html>').encode()
 class H(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -69,7 +67,7 @@ class H(BaseHTTPRequestHandler):
         if self.command!="HEAD": self.wfile.write(body)
     def do_HEAD(self): self.do_GET()
     def view(self,title,body,status=200):
-        self.send(status,page(title,body),"text/html; charset=utf-8")
+        self.send(status,page(title,body,urlsplit(self.path).path),"text/html; charset=utf-8")
     def session(self):
         m=re.search(r"(?:^|;\s*)__Host-session=([a-f0-9]{64})(?:;|$)",self.headers.get("Cookie",""))
         s=m.group(1) if m else ""
@@ -77,12 +75,14 @@ class H(BaseHTTPRequestHandler):
     def redirect(self,path,cookie):
         self.send(303,b"",extra={"Location":path,"Set-Cookie":cookie})
     def cards(self):
-        return "".join('<section><h3>'+esc(d.get("version",""))+'</h3><p>'+esc(d.get("notes",""))+'</p><a href="/download/'+esc(d["file"])+'">Download APK</a><p><small>SHA-256: '+esc(d["sha256"])+'</small></p></section>' for d in releases()) or '<section>No approved APK releases are available yet.</section>'
+        return release_cards(releases())
     def do_GET(self):
         path=urlsplit(self.path).path
-        if path=="/":
-            return self.view("Home","<h1>Your mobile networks.<br>One gateway.</h1><p>Native Android USSD and mobile account enquiries for Papua New Guinea.</p><div class='grid'><section><h2>Digicel</h2>Credit and data enquiries</section><section><h2>Vodafone</h2>Account information</section><section><h2>Telikom</h2>Network-specific commands</section></div><p>Carrier compatibility requires physical SIM testing. This is a pilot, not a certified production service.</p><h2>Latest three releases</h2>"+self.cards())
-        if path in ("/download","/download/"): return self.view("Downloads","<h1>Android downloads</h1>"+self.cards())
+        if path=="/": return self.view("Mobile enquiries, made simpler",home(releases()))
+        if path in ("/download","/download/"):
+            return self.view("Android downloads",head("Android downloads","Your next enquiry<br>starts here.","Download the latest signed preview. The previous two releases are here if you need them.")+"<section>"+self.cards()+"</section><section class='notice warning'><strong>Before you install.</strong> Android 8.0+ is required. Use authorised test SIMs; physical carrier testing is pending. Install updates over the existing app to keep local history.</section><div class='actions'><a class='btn secondary' href='/guide#install'>Installation guide →</a><a class='btn secondary' href='/privacy'>Read the privacy notice →</a></div>")
+        content=content_page(path)
+        if content: return self.view(*content)
         if path.startswith("/download/"):
             name=path.split("/")[-1]
             if any(d["file"]==name for d in releases()):
@@ -99,14 +99,15 @@ class H(BaseHTTPRequestHandler):
             if not current: return self.send(401,'{"error":"unauthorized"}',"application/json")
             return self.send(200,json.dumps({"id":current[0],"name":current[1],"origin":ORIGIN}),"application/json")
         if path=="/admin":
-            if not self.session(): return self.view("Login",'<section><h1>Administrator login</h1><form method="post" action="/login"><label>Password <input name="password" type="password" autocomplete="current-password" required></label> <button>Sign in</button></form></section>')
+            if not self.session(): return self.view("Administrator login",login())
             with db() as c:
                 rows=c.execute("SELECT device,command,status,response,received FROM results ORDER BY received DESC LIMIT 100").fetchall()
                 devices=c.execute("SELECT id,name,revoked FROM devices ORDER BY created DESC").fetchall()
-            return self.view("Admin",'<h1>Gateway administration</h1><form method="post" action="/logout"><button>Sign out</button></form><section><h2>Android devices</h2><form method="post" action="/admin/devices"><label>Device name <input name="name" maxlength="64" required></label> <button>Create device token</button></form>'+''.join('<p>'+esc(name)+' · '+('Revoked' if revoked else '<form method="post" action="/admin/revoke"><input type="hidden" name="id" value="'+esc(did)+'"><button>Revoke '+esc(name)+'</button></form>')+'</p>' for did,name,revoked in devices)+'</section><section><h2>Received enquiries</h2><p>Only responses explicitly shared from enrolled devices appear here.</p><table><tr><th>Device</th><th>Command</th><th>Status</th><th>Response</th><th>Time (UTC epoch)</th></tr>'+''.join("<tr>"+"".join("<td>"+esc(v)+"</td>" for v in row)+"</tr>" for row in rows)+"</table></section>")
-        if path=="/privacy": return self.view("Privacy","<h1>Pilot privacy notice</h1><p>Authorised gateway devices may submit mobile enquiry results, device identifiers and timestamps to the administrator. Do not submit PINs, voucher codes, or unrelated messages. Use only test SIMs until retention, consent and deletion policies are approved.</p>")
-        if path=="/terms": return self.view("Terms","<h1>Pilot terms</h1><p>Testing only. Use authorised SIMs and follow carrier terms. Do not automate purchases or transfers. Network availability and responses are not guaranteed.</p>")
-        return self.send(404,"Not found")
+            devices_html=''.join('<div class="device-row"><div><strong>'+esc(name)+'</strong><br><span class="tag">'+('Revoked' if revoked else 'Enrolled')+'</span></div>'+('' if revoked else '<form method="post" action="/admin/revoke"><input type="hidden" name="id" value="'+esc(did)+'"><button class="btn secondary small">Revoke '+esc(name)+'</button></form>')+'</div>' for did,name,revoked in devices)
+            labels=("Device","Command","Status","Response","Received")
+            rows_html=''.join('<tr>'+''.join('<td data-label="'+label+'"'+(' class="response"' if label=='Response' else '')+'>'+esc(format_time(value) if label=='Received' else value)+'</td>' for label,value in zip(labels,row))+'</tr>' for row in rows)
+            return self.view("Administration",'<section class="admin-head"><div><span class="eyebrow">Your gateway</span><h1>Gateway administration</h1><p class="small">Phones you authorise. Results they choose to share.</p></div><form method="post" action="/logout"><button class="btn secondary small">Sign out</button></form></section><section class="grid two"><div class="card"><h2>Connect a phone</h2><p>Create a device token and enter it in the Android app’s Settings. Each phone should have its own token.</p><form method="post" action="/admin/devices"><label for="device-name">Device name</label><input id="device-name" name="name" maxlength="64" placeholder="For example, office test phone" required><button class="btn">Create device token →</button></form></div><div class="card"><h2>Android devices</h2>'+ (devices_html or '<p class="empty">No enrolled phones yet. Start by creating a device token.</p>')+'</div></section><section class="card"><h2>Received enquiries</h2><p class="small">Latest 100 explicitly shared results. Times are shown in Papua New Guinea time.</p>'+('<div class="table-wrap"><table class="results"><thead><tr>'+''.join('<th scope="col">'+label+'</th>' for label in labels)+'</tr></thead><tbody>'+rows_html+'</tbody></table></div>' if rows else '<p class="empty">No shared results yet. Local phone enquiries appear here only after the user chooses Share.</p>')+'</section>')
+        return self.view("Page not found",head("404","Let’s get you back.","This page or download is not available.")+'<p><a class="btn" href="/">Back to the homepage →</a></p>',404)
     def do_POST(self):
         path=urlsplit(self.path).path
         try:
@@ -122,7 +123,7 @@ class H(BaseHTTPRequestHandler):
                 if not 1<=len(name)<=64: return self.send(400,"Invalid device name")
                 token=secrets.token_urlsafe(32); did=secrets.token_hex(16)
                 with db() as c: c.execute("INSERT INTO devices(id,name,token_hash,created) VALUES(?,?,?,?)",(did,name,hashlib.sha256(token.encode()).hexdigest(),int(time.time())))
-                return self.view("Device enrolled",'<section><h1>'+esc(name)+'</h1><p>Enter this token in the native Android app. It is shown once. Keep it private.</p><p><code>'+esc(token)+'</code></p><p><a href="/admin">Back to administration</a></p></section>')
+                return self.view("Device enrolled",'<section class="card login"><span class="eyebrow">Device created</span><h1>'+esc(name)+'</h1><p>Enter this token in Settings → Connect gateway on the Android phone. It is shown once. Keep it private.</p><p class="token"><code>'+esc(token)+'</code></p><div class="notice">Use this device token on the phone. Keep your administrator password separate.</div><p style="margin-top:20px"><a class="btn" href="/admin">Back to administration →</a></p></section>')
             if path=="/admin/revoke":
                 did=parse_qs(raw.decode()).get("id",[""])[0]
                 with db() as c: c.execute("UPDATE devices SET revoked=1 WHERE id=?",(did,))
@@ -137,10 +138,10 @@ class H(BaseHTTPRequestHandler):
                         ATTEMPTS[key]=[t for t in ATTEMPTS[key] if now-t<300]
                         if not ATTEMPTS[key]: del ATTEMPTS[key]
                     times=ATTEMPTS.setdefault(address,[])
-                    if len(times)>=12: return self.send(429,"Try later")
+                    if len(times)>=12: return self.view("Try again later",login("Too many sign-in attempts. Wait five minutes, then try again."),429)
                     times.append(now)
                 pw=parse_qs(raw.decode()).get("password",[""])[0]
-                if not hmac.compare_digest(pw.encode(),PASSWORD.encode()): return self.send(403,"Invalid login")
+                if not hmac.compare_digest(pw.encode(),PASSWORD.encode()): return self.view("Sign-in unsuccessful",login("That password was not accepted. Check it and try again."),403)
                 s=secrets.token_hex(32)
                 with LOCK:
                     for key in list(SESSIONS):

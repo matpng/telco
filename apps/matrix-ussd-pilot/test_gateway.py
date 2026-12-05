@@ -66,7 +66,7 @@ class GatewayHTTPTest(unittest.TestCase):
         self.assertEqual(json.loads(self.request("GET","/api/releases")[2]),{"releases":[]})
         self.assertEqual(self.request("GET","/download/not-real.apk")[0],404)
         self.assertEqual(self.request("GET","/download/../../server.py")[0],404)
-        for route in ["/","/download","/privacy","/terms"]:
+        for route in ["/","/download","/privacy","/terms","/cookies","/accessibility","/about","/features","/guide","/help"]:
             status,headers,_=self.request("GET",route)
             self.assertEqual(status,200);self.assertIn("frame-ancestors 'none'",headers["Content-Security-Policy"])
 

@@ -30,7 +30,9 @@ def main(source,apks):
         assert check.connect_ex(("127.0.0.1",18080))!=0,"The isolated gateway port is already occupied"
         check.close()
     run(["certbot","plugins"])
-    old_source_hash=hashlib.sha256((ROOT/"current/server.py").read_bytes()).hexdigest() if (ROOT/"current/server.py").is_file() else None
+    def source_hash(directory):
+        return hashlib.sha256(b"".join((directory/name).read_bytes() for name in ("server.py","web_ui.py") if (directory/name).is_file())).hexdigest()
+    old_source_hash=source_hash(ROOT/"current") if (ROOT/"current/server.py").is_file() else None
     old_runtime_text=(ROOT/"runtime.env").read_text() if (ROOT/"runtime.env").is_file() else None
     def local_health():
         connection=http.client.HTTPConnection("127.0.0.1",18080,timeout=5)
@@ -64,7 +66,7 @@ def main(source,apks):
     records=api("/zones/"+zone+"/dns_records?per_page=500")
     targets=[r for r in records if r["name"]==DOMAIN and r["type"] in ("A","AAAA","CNAME")]
     assert not targets or (len(targets)==1 and targets[0]["type"] in ("A","CNAME")),"Inspect conflicting records for the USSD subdomain before changing them"
-    assert all((source/name).is_file() for name in ("server.py","test_gateway.py"))
+    assert all((source/name).is_file() for name in ("server.py","web_ui.py","test_gateway.py"))
     manifests=[]
     for p in apks.glob("*.apk.json"):
         item=json.loads(p.read_text());file=apks/item["file"]
@@ -72,6 +74,7 @@ def main(source,apks):
         assert hashlib.file_digest(open(file,"rb"),"sha256").hexdigest()==item["sha256"]
         manifests.append(item)
     assert len(manifests)>=3 and len({m["versionCode"] for m in manifests})>=3
+    manifests=sorted(manifests,key=lambda m:int(m["versionCode"]),reverse=True)[:3]
     certificates={m["certificateSha256"] for m in manifests};assert len(certificates)==1
     certificate=certificates.pop();assert len(certificate)==64
     run([sys.executable,str(source/"test_gateway.py")])
@@ -97,7 +100,7 @@ def main(source,apks):
             shutil.copy2(apks/filename,releases/filename);os.chown(releases/filename,account.pw_uid,account.pw_gid)
     release=ROOT/"releases"/stamp;release.mkdir(parents=True)
     for directory in (ROOT/"releases",release):directory.chmod(0o750);os.chown(directory,0,account.pw_gid)
-    for name in ("server.py","test_gateway.py"):
+    for name in ("server.py","web_ui.py","test_gateway.py"):
         shutil.copy2(source/name,release/name);(release/name).chmod(0o640);os.chown(release/name,0,account.pw_gid)
     envpath=ROOT/"runtime.env"
     oldenv=environment(envpath) if envpath.exists() else {}
@@ -143,7 +146,7 @@ WantedBy=multi-user.target
 """)
     unit_path.chmod(0o644)
     run(["systemctl","--no-reload","enable",UNIT],120)
-    if not (already_healthy and old_source_hash==hashlib.sha256((source/"server.py").read_bytes()).hexdigest() and old_runtime_text==envpath.read_text()):
+    if not (already_healthy and old_source_hash==source_hash(source) and old_runtime_text==envpath.read_text()):
         run(["systemctl","restart",UNIT],120)
     for attempt in range(180):
         if local_health():break
