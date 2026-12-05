@@ -3,7 +3,7 @@ services:
     build: .
     env_file: .env
     ports: ["127.0.0.1:18080:8080"]
-    volumes: ["gateway-data:/data"]
+    volumes: ["${USSD_DATA_DIR:-./data}:/data"]
     restart: unless-stopped
     read_only: true
     tmpfs: ["/tmp"]
@@ -17,5 +17,3 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
-volumes:
-  gateway-data:
