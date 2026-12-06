@@ -97,6 +97,7 @@ def activity_schema(c):
     CREATE TABLE IF NOT EXISTS app_admin_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,action TEXT NOT NULL,user_id TEXT NOT NULL,created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS activity_control(id INTEGER PRIMARY KEY CHECK(id=1),maintenance INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS app_installations(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash TEXT NOT NULL,created INTEGER NOT NULL,last_seen INTEGER NOT NULL,revoked INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS app_installations_user ON app_installations(user_id);
     CREATE TABLE IF NOT EXISTS app_auth_challenges(installation TEXT PRIMARY KEY,nonce_hash TEXT NOT NULL,expires INTEGER NOT NULL);
     INSERT OR IGNORE INTO activity_control(id,maintenance) VALUES(1,0);
     CREATE TRIGGER IF NOT EXISTS profile_no_update BEFORE UPDATE ON app_profiles BEGIN SELECT RAISE(ABORT,'Profile snapshots are append-only'); END;
@@ -106,6 +107,8 @@ def activity_schema(c):
     """)
     if 'google_sub' not in {row[1] for row in c.execute('PRAGMA table_info(app_users)')}:
         c.execute("ALTER TABLE app_users ADD COLUMN google_sub TEXT")
+    if 'installation' not in {row[1] for row in c.execute('PRAGMA table_info(app_activity)')}:
+        c.execute("ALTER TABLE app_activity ADD COLUMN installation TEXT NOT NULL DEFAULT ''")
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS app_users_google_sub ON app_users(google_sub) WHERE google_sub IS NOT NULL")
     c.commit()
 def activity_db():
@@ -220,6 +223,7 @@ def activity_post(h,path,raw):
             return send(410,{"error":"Google sign-in is required. Update MxUSSD and continue with Google."})
         uid=activity_user(h)
         if not uid:return send(401,{"error":"Activity credential rejected"})
+        installation=activity_identity(h)[0]
         if not activity_limit("activity:"+uid,600):return send(429,{"error":"Activity rate limit"})
         if path=="/api/activity/profile":
             with activity_db() as c:
@@ -248,8 +252,9 @@ def activity_post(h,path,raw):
             for row in rows:
                 old=c.execute("SELECT session_id,event,occurred,metadata FROM app_activity WHERE user_id=? AND event_id=?",row[:2]).fetchone()
                 if old and old!=(row[2],row[3],row[4],row[6]):return send(409,{"error":"Event identifier already has different content"})
-            for row in rows:c.execute("INSERT OR IGNORE INTO app_activity VALUES(?,?,?,?,?,?,?)",row)
+            for row in rows:c.execute("INSERT OR IGNORE INTO app_activity(user_id,event_id,session_id,event,occurred,received,metadata,installation) VALUES(?,?,?,?,?,?,?,?)",(*row,installation))
             c.execute("UPDATE app_users SET last_seen=? WHERE id=?",(now,uid))
+            c.execute("UPDATE app_installations SET last_seen=? WHERE id=?",(now,installation))
         return send(200,{"accepted":[row[1] for row in rows]})
     except (ValueError,TypeError,KeyError,AttributeError):return send(400,{"error":"Invalid or sensitive activity fields"})
 def activity_admin(h,path):
@@ -270,15 +275,16 @@ def activity_admin(h,path):
         user_params=(["%"+search+"%"]*4 if search else [])+[page_number*100]
         users=c.execute("SELECT u.id,u.name,u.phone,u.email,u.created,u.last_seen,COUNT(CASE WHEN a.received>="+str(seven)+" THEN 1 END),COUNT(DISTINCT CASE WHEN a.received>="+str(seven)+" THEN a.session_id END),COALESCE(r.state,'new') FROM app_users u LEFT JOIN app_activity a ON a.user_id=u.id LEFT JOIN app_reviews r ON r.user_id=u.id"+user_where+" GROUP BY u.id ORDER BY u.last_seen DESC LIMIT 100 OFFSET ?",user_params).fetchall()
         versions=[r[0] for r in c.execute("SELECT DISTINCT json_extract(metadata,'$.app_version') FROM app_activity WHERE json_extract(metadata,'$.app_version') IS NOT NULL ORDER BY 1 DESC LIMIT 50")]
-        rows=c.execute("SELECT a.user_id,a.event,a.occurred,a.received,a.metadata,u.name FROM app_activity a JOIN app_users u ON u.id=a.user_id"+where+" ORDER BY a.received DESC,a.rowid DESC LIMIT 100 OFFSET ?",(*params,page_number*100)).fetchall()
-        errors=c.execute("SELECT event,json_extract(metadata,'$.state'),json_extract(metadata,'$.cause'),json_extract(metadata,'$.app_version'),COUNT(*) FROM app_activity WHERE event IN ('app_error','topup_validation','topup_outcome') GROUP BY event,json_extract(metadata,'$.state'),json_extract(metadata,'$.cause'),json_extract(metadata,'$.app_version') ORDER BY COUNT(*) DESC LIMIT 12").fetchall()
+        rows=c.execute("SELECT a.user_id,a.event,a.occurred,a.received,a.metadata,u.name,a.installation FROM app_activity a JOIN app_users u ON u.id=a.user_id"+where+" ORDER BY a.received DESC,a.rowid DESC LIMIT 100 OFFSET ?",(*params,page_number*100)).fetchall()
+        errors=c.execute("SELECT a.event,json_extract(a.metadata,'$.state'),json_extract(a.metadata,'$.cause'),json_extract(a.metadata,'$.app_version'),COUNT(*) FROM app_activity a WHERE a.event IN ('app_error','topup_validation','topup_outcome')"+(' AND '+' AND '.join(filters) if filters else '')+" GROUP BY a.event,json_extract(a.metadata,'$.state'),json_extract(a.metadata,'$.cause'),json_extract(a.metadata,'$.app_version') ORDER BY COUNT(*) DESC LIMIT 12",params).fetchall()
         saved_review=c.execute("SELECT state,note FROM app_reviews WHERE user_id=?",(uid,)).fetchone() if uid else None
+        selected_profile=c.execute("SELECT u.name,u.email,u.phone,u.created,u.last_seen,u.revoked,(SELECT COUNT(*) FROM app_installations i WHERE i.user_id=u.id AND i.revoked=0) FROM app_users u WHERE u.id=?",(uid,)).fetchone() if uid else None
     if path.endswith("/export"):
         import csv,io
-        out=io.StringIO();writer=csv.writer(out);writer.writerow(["user_id","user_name","event","occurred_utc","received_utc","metadata"])
+        out=io.StringIO();writer=csv.writer(out);writer.writerow(["user_id","user_name","installation_id","event","occurred_utc","received_utc","metadata"])
         def cell(v):
             value=str(v);return "'"+value if value.startswith(("=","+","-","@")) else value
-        for row in rows:writer.writerow([cell(v) for v in (row[0],row[5],row[1],row[2],row[3],row[4])])
+        for row in rows:writer.writerow([cell(v) for v in (row[0],row[5],row[6],row[1],row[2],row[3],row[4])])
         h.send(200,out.getvalue(),"text/csv; charset=utf-8",{"Content-Disposition":'attachment; filename="mxussd-activity.csv"'});return True
     header=head("App intelligence","MxUSSD users & activity","Google sign-in identifies each user across installations. Mobile numbers are optional and user-provided. Server records are independent of local phone history.")
     summary='<section class="grid"><div class="card"><h2>'+str(totals[0])+'</h2><p>Events in the last 24 hours</p></div><div class="card"><h2>'+str(totals[1])+'</h2><p>Active users in 24 hours</p></div><div class="card"><h2>'+str(totals[2])+'</h2><p>Sessions in 24 hours</p></div></section>'
@@ -288,15 +294,17 @@ def activity_admin(h,path):
     event_rows=[]
     for row in rows:
         meta=json.loads(row[4]);layout=meta.pop("layout",None)
+        meta['installation_id']=row[6]
         diagnostic=""
         if layout is not None:
             rects=''.join('<rect x="'+str(box[0])+'" y="'+str(box[1])+'" width="'+str(box[2])+'" height="'+str(box[3])+'" fill="#aac4b8" stroke="#126449"/>' for box in layout)
             diagnostic='<details><summary>Protected scan layout</summary><p class="small">Image dimensions and text positions only. Voucher digits and original photo pixels are not stored.</p><svg viewBox="0 0 1000 1000" width="240" height="160" role="img" aria-label="Protected scan layout"><rect width="1000" height="1000" fill="#f1f5f2"/>'+rects+'</svg></details>'
         event_rows.append('<tr><td><a href="/admin/activity?user='+esc(row[0])+'">'+esc(row[5] or row[0])+'</a></td><td>'+esc(row[1])+'</td><td>'+esc(format_time(row[2]))+'<br><span class="small">Received '+esc(format_time(row[3]))+'</span></td><td><code>'+esc(json.dumps(meta,ensure_ascii=False))+'</code>'+diagnostic+'</td></tr>')
-    review='<section class="card"><h2>Admin review</h2><form method="post" action="/admin/activity/review"><label>User ID<input name="user" value="'+esc(uid)+'" required maxlength="36"></label><label>State<select name="state"><option>new</option><option>investigating</option><option>reviewed</option></select></label><label>Review notes<input name="note" value="'+esc(saved_review[1] if saved_review else "")+'" maxlength="1000"></label><button class="btn">Save review</button></form><p class="small">Original activity is append-only. Local history deletion and activity credentials cannot erase these records.</p></section>' if uid else ""
+    review='<section class="card"><h2>Admin review</h2><form method="post" action="/admin/activity/review"><label>User ID<input name="user" value="'+esc(uid)+'" required maxlength="36"></label><label>State<select name="state">'+''.join('<option'+(' selected' if saved_review and value==saved_review[0] else '')+'>'+value+'</option>' for value in ('new','investigating','reviewed'))+'</select></label><label>Review notes<input name="note" value="'+esc(saved_review[1] if saved_review else "")+'" maxlength="1000"></label><button class="btn">Save review</button></form><p class="small">Original activity is append-only. Local history deletion and activity credentials cannot erase these records.</p></section>' if uid else ""
+    profile_card=('<section class="card"><h2>'+esc(selected_profile[0])+'</h2><p>'+esc(selected_profile[1])+' · '+esc(selected_profile[2] or 'Mobile not supplied')+'</p><p class="small">First seen '+esc(format_time(selected_profile[3]))+' · Last seen '+esc(format_time(selected_profile[4]))+' · '+str(selected_profile[6])+' installations</p><form method="post" action="/admin/activity/'+('enable' if selected_profile[5] else 'revoke')+'"><input type="hidden" name="user" value="'+esc(uid)+'"><button class="btn secondary">'+('Reactivate this app account' if selected_profile[5] else 'Disable this app account')+'</button></form></section>') if selected_profile else ''
     issues='<section class="card"><h2>Common outcomes & errors</h2>'+''.join('<p>'+esc(row[0])+' · '+esc(row[1] or 'unspecified')+' · '+esc(row[2] or '')+' · '+esc(row[3] or '')+' · '+str(row[4])+'</p>' for row in errors)+'</section>'
     body=header+summary+navigation+(user_table if not uid else "")+issues+'<section class="card"><h2>Activity timeline</h2><form method="get"><input type="hidden" name="user" value="'+esc(uid)+'"><label>Event<select name="event"><option value="">All events</option>'+''.join('<option'+(' selected' if name==kind else '')+'>'+name+'</option>' for name in sorted(ACTIVITY_EVENTS))+'</select></label><label>App version<select name="version"><option value="">All versions</option>'+''.join('<option'+(' selected' if value==version else '')+'>'+esc(value)+'</option>' for value in versions)+'</select></label><button class="btn secondary">Filter</button></form><div class="table-wrap"><table><thead><tr><th>User</th><th>Activity</th><th>Time (PNG)</th><th>Diagnostics</th></tr></thead><tbody>'+''.join(event_rows)+'</tbody></table></div><a href="/admin/activity?user='+esc(uid)+'&event='+esc(kind)+'&version='+esc(version)+'&page='+str(page_number+1)+'">Next 100 events →</a></section>'+review
-    h.view("App activity",body);return True
+    h.view("App activity",profile_card+body);return True
 def activity_review(h,raw):
     fields=parse_qs(raw.decode());uid=fields.get("user",[""])[0];state=fields.get("state",[""])[0];note=fields.get("note",[""])[0]
     if state not in ("new","investigating","reviewed") or len(note)>1000:return h.send(400,"Invalid review")
@@ -403,11 +411,12 @@ class H(BaseHTTPRequestHandler):
             if path.startswith("/admin/") and not self.session():
                 return self.send(401,"Sign in required")
             if path=="/admin/activity/review":return activity_review(self,raw)
-            if path=="/admin/activity/revoke":
+            if path in ("/admin/activity/revoke","/admin/activity/enable"):
                 uid=parse_qs(raw.decode()).get("user",[""])[0]
                 with activity_db() as c:
-                    c.execute("UPDATE app_users SET revoked=1 WHERE id=?",(uid,))
-                    c.execute("INSERT INTO app_admin_audit(action,user_id,created) VALUES('activity_credential_revoked',?,?)",(uid,int(time.time())))
+                    state=0 if path.endswith('/enable') else 1
+                    c.execute("UPDATE app_users SET revoked=? WHERE id=?",(state,uid))
+                    c.execute("INSERT INTO app_admin_audit(action,user_id,created) VALUES(?,?,?)",('app_account_enabled' if state==0 else 'activity_credential_revoked',uid,int(time.time())))
                 return self.send(303,b"",extra={"Location":"/admin/users"})
             if google_auth_post(self,path,raw):return
             if activity_post(self,path,raw):return

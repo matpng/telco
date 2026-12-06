@@ -51,12 +51,19 @@ class ActivityHTTPTest(GatewayHTTPTest):
         self.assertEqual(self.request('POST','/api/activity/delete','{}',one)[0],404)
         with gateway.activity_db() as c:
             self.assertEqual(c.execute('SELECT COUNT(*) FROM app_activity WHERE user_id=?',(uid,)).fetchone()[0],1)
+            self.assertEqual(c.execute('SELECT installation FROM app_activity WHERE user_id=?',(uid,)).fetchone()[0],one['Authorization'].split()[1].split('.')[0])
             with self.assertRaises(sqlite3.IntegrityError):c.execute('DELETE FROM app_activity WHERE user_id=?',(uid,))
         status,headers,_=self.request('POST','/login','password='+gateway.PASSWORD,{'Origin':gateway.ORIGIN})
         admin={'Origin':gateway.ORIGIN,'Cookie':headers['Set-Cookie'].split(';')[0]}
         page=self.request('GET','/admin/activity?user='+uid,headers=admin)
         self.assertEqual(page[0],200);self.assertIn('Protected scan layout',page[2]);self.assertNotIn(other,page[2])
         self.assertEqual(self.request('POST','/admin/activity/review','user='+uid+'&state=reviewed&note=Checked',admin)[0],303)
+        self.assertIn('<option selected>reviewed',self.request('GET','/admin/activity?user='+uid,headers=admin)[2])
+        self.assertIn('test@example.com',self.request('GET','/admin/activity?user='+uid,headers=admin)[2])
+        self.assertEqual(self.request('POST','/admin/activity/revoke','user='+uid,admin)[0],303)
+        self.assertEqual(self.request('POST','/api/activity/events',body,one)[0],401)
+        self.assertEqual(self.request('POST','/admin/activity/enable','user='+uid,admin)[0],303)
+        self.assertEqual(self.request('POST','/api/activity/events',body,one)[0],200)
         self.assertEqual(self.request('GET','/admin/activity/export?user='+uid,headers=admin)[0],200)
         for key in ('pin','image','password','token'):
             payload=self.batch();payload['events'][0]['data'][key]='secret'
