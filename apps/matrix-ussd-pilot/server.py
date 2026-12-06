@@ -69,6 +69,23 @@ def releases():
 ACTIVITY_EVENTS={"app_open","screen_view","action","permission","scan_started","scan_result","topup_validation","topup_pending","topup_outcome","enquiry_requested","enquiry_outcome","local_history_cleared","settings_changed","gateway_enrolled","app_error","profile_updated"}
 ACTIVITY_FIELDS={"screen","action","network","state","source","app_version","android_version","manufacturer","model","locale","timezone","cause","duration_ms","pin_length","candidate_count","image_width","image_height","brightness","sharpness","layout","count","dropped"}
 ACTIVITY_RATE={}
+GOOGLE_CLIENT_ID=os.getenv("GOOGLE_WEB_CLIENT_ID","")
+def verify_google_token(token):
+    # The official library validates signature, issuer, audience and expiry.
+    from google.oauth2 import id_token
+    from google.auth.transport.requests import Request
+    from google.auth.exceptions import GoogleAuthError,TransportError
+    import requests
+    with requests.Session() as session:
+        transport=Request(session=session)
+        def bounded_request(*args,**kwargs):
+            kwargs['timeout']=10
+            return transport(*args,**kwargs)
+        try:claims=id_token.verify_oauth2_token(token,bounded_request,GOOGLE_CLIENT_ID)
+        except TransportError:raise
+        except GoogleAuthError as error:raise ValueError('Google identity rejected') from error
+    if not claims.get("sub") or len(claims["sub"])>255 or claims.get("email_verified") is not True:raise ValueError("Unverified Google identity")
+    return claims
 def activity_schema(c):
     c.executescript("""
     CREATE TABLE IF NOT EXISTS app_users(id TEXT PRIMARY KEY,installation TEXT UNIQUE NOT NULL,token_hash TEXT NOT NULL,created INTEGER NOT NULL,last_seen INTEGER NOT NULL,name TEXT NOT NULL DEFAULT '',phone TEXT NOT NULL DEFAULT '',email TEXT NOT NULL DEFAULT '',revoked INTEGER NOT NULL DEFAULT 0);
@@ -79,12 +96,18 @@ def activity_schema(c):
     CREATE TABLE IF NOT EXISTS app_reviews(user_id TEXT PRIMARY KEY,state TEXT NOT NULL,note TEXT NOT NULL,updated INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS app_admin_audit(id INTEGER PRIMARY KEY AUTOINCREMENT,action TEXT NOT NULL,user_id TEXT NOT NULL,created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS activity_control(id INTEGER PRIMARY KEY CHECK(id=1),maintenance INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS app_installations(id TEXT PRIMARY KEY,user_id TEXT NOT NULL,token_hash TEXT NOT NULL,created INTEGER NOT NULL,last_seen INTEGER NOT NULL,revoked INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS app_auth_challenges(installation TEXT PRIMARY KEY,nonce_hash TEXT NOT NULL,expires INTEGER NOT NULL);
     INSERT OR IGNORE INTO activity_control(id,maintenance) VALUES(1,0);
     CREATE TRIGGER IF NOT EXISTS profile_no_update BEFORE UPDATE ON app_profiles BEGIN SELECT RAISE(ABORT,'Profile snapshots are append-only'); END;
     CREATE TRIGGER IF NOT EXISTS profile_no_user_delete BEFORE DELETE ON app_profiles WHEN (SELECT maintenance FROM activity_control WHERE id=1)=0 BEGIN SELECT RAISE(ABORT,'Server retention controls profile removal'); END;
     CREATE TRIGGER IF NOT EXISTS activity_no_update BEFORE UPDATE ON app_activity BEGIN SELECT RAISE(ABORT,'Activity records are append-only'); END;
     CREATE TRIGGER IF NOT EXISTS activity_no_user_delete BEFORE DELETE ON app_activity WHEN (SELECT maintenance FROM activity_control WHERE id=1)=0 BEGIN SELECT RAISE(ABORT,'Server retention policy controls activity removal'); END;
     """)
+    if 'google_sub' not in {row[1] for row in c.execute('PRAGMA table_info(app_users)')}:
+        c.execute("ALTER TABLE app_users ADD COLUMN google_sub TEXT")
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS app_users_google_sub ON app_users(google_sub) WHERE google_sub IS NOT NULL")
+    c.commit()
 def activity_db():
     c=db()
     activity_schema(c)
@@ -101,8 +124,59 @@ def activity_identity(h):
 def activity_user(h):
     identity=activity_identity(h)
     if not identity:return None
-    with activity_db() as c:row=c.execute("SELECT id,token_hash FROM app_users WHERE installation=? AND revoked=0",(identity[0],)).fetchone()
+    with activity_db() as c:row=c.execute("SELECT u.id,i.token_hash FROM app_installations i JOIN app_users u ON u.id=i.user_id WHERE i.id=? AND i.revoked=0 AND u.revoked=0 AND u.google_sub IS NOT NULL",(identity[0],)).fetchone()
     return row[0] if row and hmac.compare_digest(row[1],identity[1]) else None
+
+def google_auth_post(h,path,raw):
+    if not path.startswith('/api/auth/'):return False
+    def send(code,data):h.send(code,json.dumps(data),'application/json');return True
+    if not GOOGLE_CLIENT_ID:return send(503,{'error':'Google sign-in setup is pending. Please try again after the administrator connects MxUSSD.'})
+    identity=activity_identity(h)
+    if not identity:return send(401,{'error':'Installation credential required'})
+    address=h.headers.get('X-Real-IP',h.client_address[0])
+    address_key=hashlib.sha256((address+PASSWORD).encode()).hexdigest()
+    if not activity_limit('google-ip:'+address_key,90) or not activity_limit('google:'+identity[0],30):return send(429,{'error':'Too many sign-in attempts. Wait and try again.'})
+    try:
+        data=json.loads(raw)
+        if not isinstance(data,dict):raise ValueError()
+        now=int(time.time())
+        if path=='/api/auth/challenge':
+            nonce=secrets.token_urlsafe(32)
+            with activity_db() as c:
+                c.execute('DELETE FROM app_auth_challenges WHERE expires<?',(now,))
+                c.execute('INSERT INTO app_auth_challenges VALUES(?,?,?) ON CONFLICT(installation) DO UPDATE SET nonce_hash=excluded.nonce_hash,expires=excluded.expires',(identity[0],hashlib.sha256(nonce.encode()).hexdigest(),now+300))
+            return send(200,{'client_id':GOOGLE_CLIENT_ID,'nonce':nonce})
+        if path=='/api/auth/google':
+            token=data.get('id_token')
+            if not isinstance(token,str) or not 100<=len(token)<=10000:return send(400,{'error':'Google ID token required'})
+            with activity_db() as c:challenge=c.execute('SELECT nonce_hash,expires FROM app_auth_challenges WHERE installation=?',(identity[0],)).fetchone()
+            if not challenge or challenge[1]<now:return send(401,{'error':'Sign-in expired. Please try Google sign-in again.'})
+            try:claims=verify_google_token(token)
+            except (ValueError,TypeError,KeyError):return send(401,{'error':'Google could not verify this sign-in. Please try again.'})
+            except Exception:return send(503,{'error':'Google verification is temporarily unavailable. Please try again.'})
+            nonce=claims.get('nonce','')
+            if not isinstance(nonce,str) or not hmac.compare_digest(challenge[0],hashlib.sha256(nonce.encode()).hexdigest()):return send(401,{'error':'Sign-in verification did not match. Please try again.'})
+            name=str(claims.get('name') or claims.get('email') or 'Google user')[:100]
+            email=str(claims.get('email',''))[:254]
+            import uuid
+            with activity_db() as c:
+                c.execute('BEGIN IMMEDIATE')
+                current=c.execute('SELECT nonce_hash,expires FROM app_auth_challenges WHERE installation=?',(identity[0],)).fetchone()
+                if current!=challenge:return send(401,{'error':'Sign-in already completed or expired. Please try again.'})
+                prior=c.execute('SELECT id,phone,revoked FROM app_users WHERE google_sub=?',(claims['sub'],)).fetchone()
+                if prior and prior[2]:return send(403,{'error':'This app account is disabled. Contact the administrator.'})
+                uid,phone=(prior[0],prior[1]) if prior else (str(uuid.uuid4()),'')
+                old=c.execute('SELECT user_id,token_hash FROM app_installations WHERE id=?',(identity[0],)).fetchone()
+                if old and (old[0]!=uid or not hmac.compare_digest(old[1],identity[1])):return send(409,{'error':'Installation already belongs to another account. Sign out before switching accounts.'})
+                if not prior:c.execute('INSERT INTO app_users(id,installation,token_hash,created,last_seen,name,phone,email,google_sub) VALUES(?,?,?,?,?,?,?,?,?)',(uid,'google:'+claims['sub'],'',now,now,name,phone,email,claims['sub']))
+                else:c.execute('UPDATE app_users SET name=?,email=?,last_seen=? WHERE id=?',(name,email,now,uid))
+                c.execute('INSERT INTO app_profiles VALUES(?,?,?,?,?)',(uid,now,name,phone,email))
+                c.execute('INSERT INTO app_installations VALUES(?,?,?,?,?,0) ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen,revoked=0',(identity[0],uid,identity[1],now,now))
+                c.execute('DELETE FROM app_auth_challenges WHERE installation=?',(identity[0],))
+                c.execute("INSERT INTO app_admin_audit(action,user_id,created) VALUES('google_signed_in',?,?)",(uid,now))
+            return send(200,{'user_id':uid,'profile':{'name':name,'email':email,'phone':phone},'provider':'google'})
+        return send(404,{'error':'Unknown sign-in endpoint'})
+    except (ValueError,TypeError,KeyError):return send(400,{'error':'Invalid sign-in request'})
 def activity_limit(key,limit=120,seconds=3600):
     now=time.time()
     with LOCK:
@@ -143,28 +217,16 @@ def activity_post(h,path,raw):
         if not isinstance(data,dict):return send(400,{"error":"Invalid activity request"})
         now=int(time.time())
         if path=="/api/activity/register":
-            identity=activity_identity(h)
-            if not identity:return send(401,{"error":"Installation credential required"})
-            address=h.headers.get("X-Real-IP",h.client_address[0])
-            key="registration:"+hashlib.sha256((address+time.strftime("%Y%m%d")+PASSWORD).encode()).hexdigest()
-            with activity_db() as c:prior=c.execute("SELECT id,token_hash,revoked FROM app_users WHERE installation=?",(identity[0],)).fetchone()
-            if prior:
-                if prior[2] or not hmac.compare_digest(prior[1],identity[1]):return send(409,{"error":"Installation identity conflict"})
-                return send(200,{"user_id":prior[0]})
-            if not activity_limit(key,60):return send(429,{"error":"Registration rate limit"})
-            import uuid
-            uid=str(uuid.uuid4());profile=activity_profile(data)
-            with activity_db() as c:
-                c.execute("INSERT INTO app_users(id,installation,token_hash,created,last_seen,name,phone,email) VALUES(?,?,?,?,?,?,?,?)",(uid,*identity,now,now,*profile))
-                c.execute("INSERT INTO app_profiles VALUES(?,?,?,?,?)",(uid,now,*profile))
-            return send(201,{"user_id":uid})
+            return send(410,{"error":"Google sign-in is required. Update MxUSSD and continue with Google."})
         uid=activity_user(h)
         if not uid:return send(401,{"error":"Activity credential rejected"})
         if not activity_limit("activity:"+uid,600):return send(429,{"error":"Activity rate limit"})
         if path=="/api/activity/profile":
-            profile=activity_profile(data)
             with activity_db() as c:
                 old=c.execute("SELECT name,phone,email FROM app_users WHERE id=?",(uid,)).fetchone()
+                phone=data.get('phone','')
+                if not isinstance(phone,str) or (phone and (not re.fullmatch(r'[+0-9 ()-]{7,32}',phone) or not 7<=len(re.sub(r'\D','',phone))<=15)):raise ValueError('Invalid phone')
+                profile=[old[0],phone.strip(),old[2]]
                 c.execute("UPDATE app_users SET name=?,phone=?,email=?,last_seen=? WHERE id=?",(*profile,now,uid))
                 if old!=tuple(profile):
                     c.execute("INSERT INTO app_profiles VALUES(?,?,?,?,?)",(uid,now,*profile))
@@ -218,11 +280,11 @@ def activity_admin(h,path):
             value=str(v);return "'"+value if value.startswith(("=","+","-","@")) else value
         for row in rows:writer.writerow([cell(v) for v in (row[0],row[5],row[1],row[2],row[3],row[4])])
         h.send(200,out.getvalue(),"text/csv; charset=utf-8",{"Content-Disposition":'attachment; filename="mxussd-activity.csv"'});return True
-    header=head("App intelligence","MxUSSD users & activity","Server records are independent of local phone history. Profiles are user-provided and unverified; automatic user IDs identify installations.")
+    header=head("App intelligence","MxUSSD users & activity","Google sign-in identifies each user across installations. Mobile numbers are optional and user-provided. Server records are independent of local phone history.")
     summary='<section class="grid"><div class="card"><h2>'+str(totals[0])+'</h2><p>Events in the last 24 hours</p></div><div class="card"><h2>'+str(totals[1])+'</h2><p>Active users in 24 hours</p></div><div class="card"><h2>'+str(totals[2])+'</h2><p>Sessions in 24 hours</p></div></section>'
     navigation='<div class="actions"><a class="btn secondary" href="/admin">Gateway administration</a><a class="btn secondary" href="/admin/users">Users</a><a class="btn secondary" href="/admin/activity">All activity</a><a class="btn secondary" href="/admin/activity/export?user='+esc(uid)+'&event='+esc(kind)+'&version='+esc(version)+'&page='+str(page_number)+'">Export this page as CSV</a></div>'
     user_rows=''.join('<tr><td><a href="/admin/activity?user='+esc(row[0])+'">'+esc(row[1] or row[0])+'</a><br><span class="small">'+esc(row[0])+'</span></td><td>'+esc(row[2])+'<br>'+esc(row[3])+'</td><td>'+esc(format_time(row[5]))+'</td><td>'+str(row[6])+' events<br>'+str(row[7])+' sessions in 7 days<br>'+('Heavy' if row[7]>=20 else 'Regular' if row[7]>=5 else 'Light')+' usage</td><td>'+esc(row[8])+'</td></tr>' for row in users)
-    user_table='<section class="card"><h2>Users</h2><form method="get" action="/admin/users"><label>Search name, mobile, email or ID<input name="q" value="'+esc(search)+'" maxlength="100"></label><button class="btn secondary">Find user</button></form><p class="small">Usage levels are based on sessions in the last seven days. User IDs identify installations; they are not a verified person across multiple phones.</p><div class="table-wrap"><table><thead><tr><th>User</th><th>Profile</th><th>Last seen (PNG)</th><th>Usage</th><th>Review</th></tr></thead><tbody>'+user_rows+'</tbody></table></div><a href="/admin/users?page='+str(page_number+1)+'&q='+esc(search)+'">Next users →</a></section>'
+    user_table='<section class="card"><h2>Users</h2><form method="get" action="/admin/users"><label>Search name, mobile, email or ID<input name="q" value="'+esc(search)+'" maxlength="100"></label><button class="btn secondary">Find user</button></form><p class="small">Usage levels are based on sessions in the last seven days. Google account subject IDs link installations; an email address alone never links two accounts.</p><div class="table-wrap"><table><thead><tr><th>User</th><th>Profile</th><th>Last seen (PNG)</th><th>Usage</th><th>Review</th></tr></thead><tbody>'+user_rows+'</tbody></table></div><a href="/admin/users?page='+str(page_number+1)+'&q='+esc(search)+'">Next users →</a></section>'
     event_rows=[]
     for row in rows:
         meta=json.loads(row[4]);layout=meta.pop("layout",None)
@@ -347,6 +409,7 @@ class H(BaseHTTPRequestHandler):
                     c.execute("UPDATE app_users SET revoked=1 WHERE id=?",(uid,))
                     c.execute("INSERT INTO app_admin_audit(action,user_id,created) VALUES('activity_credential_revoked',?,?)",(uid,int(time.time())))
                 return self.send(303,b"",extra={"Location":"/admin/users"})
+            if google_auth_post(self,path,raw):return
             if activity_post(self,path,raw):return
             if path=="/admin/devices":
                 name=parse_qs(raw.decode()).get("name",[""])[0].strip()
