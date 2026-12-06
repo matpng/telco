@@ -116,7 +116,7 @@ def activity_profile(d):
     values=[d.get(k,"").strip() if isinstance(d.get(k,""),str) else None for k in ("name","phone","email")]
     if any(v is None for v in values) or len(values[0])>100 or len(values[1])>32 or len(values[2])>254:raise ValueError("Invalid profile")
     if len(values[0])<2 or not values[1]:raise ValueError("Name and mobile profile required")
-    if values[1] and not re.fullmatch(r"[+0-9 ()-]{5,32}",values[1]):raise ValueError("Invalid phone")
+    if values[1] and (not re.fullmatch(r"[+0-9 ()-]{5,32}",values[1]) or not 7<=len(re.sub(r"\D","",values[1]))<=15):raise ValueError("Invalid phone")
     if values[2] and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+",values[2]):raise ValueError("Invalid email")
     return values
 def activity_metadata(d):
@@ -160,7 +160,7 @@ def activity_post(h,path,raw):
             return send(201,{"user_id":uid})
         uid=activity_user(h)
         if not uid:return send(401,{"error":"Activity credential rejected"})
-        if not activity_limit("activity:"+uid,240):return send(429,{"error":"Activity rate limit"})
+        if not activity_limit("activity:"+uid,600):return send(429,{"error":"Activity rate limit"})
         if path=="/api/activity/profile":
             profile=activity_profile(data)
             with activity_db() as c:
