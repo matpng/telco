@@ -71,7 +71,7 @@ def main(source):
         def send(self,status,body,kind='text/plain',extra=None):
             assert status==200
             self.output=body.encode() if isinstance(body,str) else body
-    routes={'/':'index.html','/download':'download.html','/features':'features.html','/guide':'guide.html','/help':'help.html','/about':'about.html','/privacy':'privacy.html','/terms':'terms.html','/cookies':'cookies.html','/accessibility':'accessibility.html','/vouchers':'vouchers.html','/api/releases':'releases.json'}
+    routes={'/':'index.html','/app':'app.html','/signin':'signin.html','/download':'download.html','/features':'features.html','/guide':'guide.html','/help':'help.html','/about':'about.html','/privacy':'privacy.html','/terms':'terms.html','/cookies':'cookies.html','/accessibility':'accessibility.html','/vouchers':'vouchers.html','/api/releases':'releases.json'}
     for route,filename in routes.items():
         exporter=Export(route);exporter.do_GET();assert exporter.output
         target=static/filename;target.write_bytes(exporter.output);target.chmod(0o644)
@@ -79,18 +79,34 @@ def main(source):
     account=pwd.getpwnam('matrixussd-gw')
     backend=ROOT/'releases'/('performance-'+stamp);backend.mkdir()
     backend.chmod(0o750);os.chown(backend,0,account.pw_gid)
-    for name in ('server.py','web_ui.py','test_gateway.py'):
+    for name in ('server.py','web_ui.py','web_companion.py','web_app_ui.py','test_gateway.py'):
         shutil.copyfile(source/name,backend/name);(backend/name).chmod(0o640);os.chown(backend/name,0,account.pw_gid)
     (backend/'.env').symlink_to(ROOT/'runtime.env')
+    shutil.copytree(source/'assets',static/'app-assets')
+    for directory,_,files in os.walk(static/'app-assets'):
+        pathlib.Path(directory).chmod(0o755)
+        for name in files:(pathlib.Path(directory)/name).chmod(0o644)
+    # Static assets bypass Python; the backend keeps a copy for development only.
+    shutil.copytree(source/'assets',backend/'assets')
+    for directory,_,files in os.walk(backend/'assets'):
+        pathlib.Path(directory).chmod(0o750);os.chown(directory,0,account.pw_gid)
+        for name in files:
+            file=pathlib.Path(directory)/name;file.chmod(0o640);os.chown(file,0,account.pw_gid)
+
     common='''  add_header Strict-Transport-Security "max-age=2592000" always;
   add_header X-Content-Type-Options "nosniff" always;
-  add_header Referrer-Policy "same-origin" always;
+  add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 '''
+    basic="default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    interactive="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client https://www.gstatic.com/firebasejs/ 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; connect-src 'self' https://accounts.google.com/gsi/ https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://mxussd.firebaseapp.com; frame-src https://accounts.google.com/gsi/ https://mxussd.firebaseapp.com; img-src 'self' blob: data: https://*.gstatic.com; worker-src 'self' blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
     locations=[]
     for route,filename in routes.items():
         kind='application/json' if filename.endswith('.json') else 'text/html'
-        for location in ([route,'/download/'] if route=='/download' else [route]):
-            locations.append(' location = '+location+' {\n  root '+str(PUBLIC/'current')+';\n  try_files /'+filename+' =404;\n  types {}\n  default_type '+kind+';\n'+common+'  add_header Cache-Control "public, max-age=30, must-revalidate" always;\n  add_header Content-Security-Policy "default-src \'none\'; style-src \'unsafe-inline\'; form-action \'self\'; frame-ancestors \'none\'" always;\n }\n')
+        policy=interactive if route in ('/','/app','/signin') else basic
+        aliases=[route,route+'/'] if route in ('/download','/app','/signin') else [route]
+        for location in aliases:
+            locations.append(' location = '+location+' {\n  root '+str(PUBLIC/'current')+';\n  try_files /'+filename+' =404;\n  types {}\n  default_type '+kind+';\n'+common+'  add_header Cache-Control "public, max-age=30, must-revalidate" always;\n  add_header Cross-Origin-Opener-Policy "same-origin-allow-popups" always;\n  add_header Content-Security-Policy "'+policy+'" always;\n }\n')
+    locations.append(' location ^~ /app-assets/ {\n  root '+str(PUBLIC/'current')+';\n  try_files $uri =404;\n'+common+'  add_header Cache-Control "public, max-age=300, must-revalidate" always;\n  add_header Content-Security-Policy "'+interactive+'" always;\n }\n')
     for item in releases:
         locations.append(' location = /download/'+item['file']+' {\n  root '+str(PUBLIC/'current')+';\n  try_files /apks/'+item['file']+' =404;\n  types {}\n  default_type application/vnd.android.package-archive;\n'+common+'  add_header Cache-Control "public, max-age=31536000, immutable" always;\n  add_header Content-Disposition \'attachment; filename="'+item['file']+'"\' always;\n }\n')
     template='''# Managed exclusively by Matrix USSD Gateway
@@ -116,7 +132,7 @@ server {
   proxy_set_header X-Real-IP $remote_addr;
   proxy_set_header X-Forwarded-Proto https;
   proxy_connect_timeout 5s;
-  proxy_read_timeout 20s;
+  proxy_read_timeout 35s;
  }
 }
 '''
@@ -182,3 +198,4 @@ server {
     print(json.dumps(receipt),flush=True)
 
 if __name__=='__main__':main(pathlib.Path(sys.argv[1]))
+

@@ -83,6 +83,7 @@ ACTIVITY_EVENTS={"app_open","screen_view","action","permission","scan_started","
 ACTIVITY_FIELDS={"screen","action","network","state","source","app_version","android_version","manufacturer","model","locale","timezone","cause","duration_ms","pin_length","candidate_count","image_width","image_height","brightness","sharpness","layout","count","dropped"}
 ACTIVITY_RATE={}
 GOOGLE_CLIENT_ID=os.getenv("GOOGLE_WEB_CLIENT_ID","")
+GOOGLE_ADMIN_EMAILS={value.strip().lower() for value in os.getenv("GOOGLE_ADMIN_EMAILS","").split(",") if value.strip()}
 GOOGLE_CERT_LOCK=threading.Lock()
 GOOGLE_CERT_CACHE={}
 def cached_google_request(transport,kid,*args,**kwargs):
@@ -145,6 +146,8 @@ def activity_schema(c):
     if 'installation' not in {row[1] for row in c.execute('PRAGMA table_info(app_activity)')}:
         c.execute("ALTER TABLE app_activity ADD COLUMN installation TEXT NOT NULL DEFAULT ''")
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS app_users_google_sub ON app_users(google_sub) WHERE google_sub IS NOT NULL")
+    import web_companion
+    web_companion.schema(c)
     c.commit()
 def activity_db():
     global ACTIVITY_SCHEMA_KEY
@@ -168,6 +171,12 @@ def activity_user(h):
     with activity_db() as c:row=c.execute("SELECT u.id,i.token_hash FROM app_installations i JOIN app_users u ON u.id=i.user_id WHERE i.id=? AND i.revoked=0 AND u.revoked=0 AND u.google_sub IS NOT NULL",(identity[0],)).fetchone()
     return row[0] if row and hmac.compare_digest(row[1],identity[1]) else None
 
+def google_profile(identity):
+    with activity_db() as c:
+        row=c.execute("SELECT u.id,u.name,u.email,u.phone,i.token_hash FROM app_installations i JOIN app_users u ON u.id=i.user_id WHERE i.id=? AND i.revoked=0 AND u.revoked=0 AND u.google_sub IS NOT NULL",(identity[0],)).fetchone()
+    if row and hmac.compare_digest(row[4],identity[1]):return {'user_id':row[0],'profile':{'name':row[1],'email':row[2],'phone':row[3]},'provider':'google'}
+    return None
+
 def google_auth_post(h,path,raw):
     if not path.startswith('/api/auth/'):return False
     def send(code,data):h.send(code,json.dumps(data),'application/json');return True
@@ -176,17 +185,20 @@ def google_auth_post(h,path,raw):
     if not identity:return send(401,{'error':'Installation credential required'})
     address=h.headers.get('X-Real-IP',h.client_address[0])
     address_key=hashlib.sha256((address+PASSWORD).encode()).hexdigest()
-    if not activity_limit('google-ip:'+address_key,90) or not activity_limit('google:'+identity[0],30):return send(429,{'error':'Too many sign-in attempts. Wait and try again.'})
+    if not activity_limit('google-ip:'+address_key,180,300) or not activity_limit('google:'+identity[0],45,300):return send(429,{'error':'Too many sign-in attempts. Wait and try again.'})
     try:
         data=json.loads(raw)
         if not isinstance(data,dict):raise ValueError()
         now=int(time.time())
-        if path=='/api/auth/challenge':
+        if path in ('/api/auth/challenge','/api/auth/status'):
+            recovered=google_profile(identity)
+            if path.endswith('/status'):
+                return send(200,recovered) if recovered else send(401,{'error':'Google sign-in has not completed. Continue with Google to try again.'})
             nonce=secrets.token_urlsafe(32)
             with activity_db() as c:
                 c.execute('DELETE FROM app_auth_challenges WHERE expires<?',(now,))
                 c.execute('INSERT INTO app_auth_challenges VALUES(?,?,?) ON CONFLICT(installation) DO UPDATE SET nonce_hash=excluded.nonce_hash,expires=excluded.expires',(identity[0],hashlib.sha256(nonce.encode()).hexdigest(),now+300))
-            return send(200,{'client_id':GOOGLE_CLIENT_ID,'nonce':nonce})
+            return send(200,{'client_id':GOOGLE_CLIENT_ID,'nonce':nonce,**(recovered or {})})
         if path=='/api/auth/google':
             token=data.get('id_token')
             if not isinstance(token,str) or not 100<=len(token)<=10000:return send(400,{'error':'Google ID token required'})
@@ -389,8 +401,13 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length",str(length))
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
-        self.send_header("Referrer-Policy","same-origin")
-        self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+        self.send_header("Referrer-Policy","strict-origin-when-cross-origin")
+        interactive=urlsplit(self.path).path in ('/','/app','/app/','/signin','/signin/')
+        policy="default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+        if interactive:
+            policy="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client https://www.gstatic.com/firebasejs/ 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; connect-src 'self' https://accounts.google.com/gsi/ https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://mxussd.firebaseapp.com; frame-src https://accounts.google.com/gsi/ https://mxussd.firebaseapp.com; img-src 'self' blob: data: https://*.gstatic.com; worker-src 'self' blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+            self.send_header("Cross-Origin-Opener-Policy","same-origin-allow-popups")
+        self.send_header("Content-Security-Policy",policy)
         for k,v in (extra or {}).items(): self.send_header(k,v)
         self.end_headers()
     def send(self,status,body,kind="text/plain; charset=utf-8",extra=None):
@@ -403,13 +420,18 @@ class H(BaseHTTPRequestHandler):
     def session(self):
         m=re.search(r"(?:^|;\s*)__Host-session=([a-f0-9]{64})(?:;|$)",self.headers.get("Cookie",""))
         s=m.group(1) if m else ""
-        with LOCK: return s if SESSIONS.get(s,0)>time.time() else ""
+        with LOCK:
+            if SESSIONS.get(s,0)>time.time():return s
+        import web_companion
+        return web_companion.admin_session(self,globals())
     def redirect(self,path,cookie):
         self.send(303,b"",extra={"Location":path,"Set-Cookie":cookie})
     def cards(self):
         return release_cards(releases())
     def do_GET(self):
         path=urlsplit(self.path).path
+        import web_companion,sys
+        if web_companion.get(self,path,globals()):return
         if activity_admin(self,path):return
         if path=="/": return self.view("Mobile enquiries, made simpler",home(releases()))
         if path in ("/download","/download/"):
@@ -459,6 +481,8 @@ class H(BaseHTTPRequestHandler):
                     c.execute("UPDATE app_users SET revoked=? WHERE id=?",(state,uid))
                     c.execute("INSERT INTO app_admin_audit(action,user_id,created) VALUES(?,?,?)",('app_account_enabled' if state==0 else 'activity_credential_revoked',uid,int(time.time())))
                 return self.send(303,b"",extra={"Location":"/admin/users"})
+            import web_companion,sys
+            if web_companion.post(self,path,raw,globals()):return
             if google_auth_post(self,path,raw):return
             if activity_post(self,path,raw):return
             if path=="/admin/devices":
@@ -495,6 +519,8 @@ class H(BaseHTTPRequestHandler):
             if path=="/logout":
                 s=self.session()
                 with LOCK: SESSIONS.pop(s,None)
+                import web_companion
+                web_companion.remove_session(self,globals())
                 return self.redirect("/","__Host-session=; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
             if path=="/api/results":
                 current=device(self.headers.get("Authorization",""))
@@ -527,5 +553,14 @@ if __name__=="__main__":
         from google.oauth2 import id_token
         from google.auth.transport.requests import Request
         import requests
+        def warm_google_keys():
+            while True:
+                try:
+                    with requests.Session() as session:
+                        cached_google_request(Request(session=session),'__warm__','https://www.googleapis.com/oauth2/v1/certs')
+                except Exception:pass
+                time.sleep(1800)
+        threading.Thread(target=warm_google_keys,daemon=True,name='google-public-key-cache').start()
+    ThreadingHTTPServer.daemon_threads=True
     ThreadingHTTPServer((os.getenv("BIND_HOST","0.0.0.0"),int(os.getenv("PORT","8080"))),H).serve_forever()
 

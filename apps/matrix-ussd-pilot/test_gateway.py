@@ -27,7 +27,7 @@ class GatewayHTTPTest(unittest.TestCase):
     def test_end_to_end_admin_enrollment_results_and_revocation(self):
         self.assertEqual(self.request("GET","/healthz")[0],200)
         self.assertEqual(self.request("HEAD","/healthz")[2],"")
-        self.assertIn("Administrator login",self.request("GET","/admin")[2])
+        self.assertIn("Administrator sign-in",self.request("GET","/admin")[2])
         self.assertEqual(self.request("GET","/api/device")[0],401)
         self.assertEqual(self.request("POST","/api/results","{}")[0],401)
         password=urlencode({"password":gateway.PASSWORD})
@@ -35,7 +35,7 @@ class GatewayHTTPTest(unittest.TestCase):
         status,headers,_=self.request("POST","/login",password,{"Origin":gateway.ORIGIN})
         self.assertEqual(status,303)
         self.assertIn("Secure; HttpOnly; SameSite=Strict",headers["Set-Cookie"])
-        self.assertEqual(headers["Referrer-Policy"],"same-origin")
+        self.assertEqual(headers["Referrer-Policy"],"strict-origin-when-cross-origin")
         cookie=headers["Set-Cookie"].split(";")[0]
         admin={"Origin":gateway.ORIGIN,"Cookie":cookie}
         self.assertEqual(self.request("POST","/admin/devices",urlencode({"name":"Test device"}))[0],403)
@@ -63,7 +63,7 @@ class GatewayHTTPTest(unittest.TestCase):
         self.assertEqual(self.request("GET","/api/device",headers=authorization)[0],401)
         self.assertEqual(self.request("POST","/api/results",json.dumps(result),authorization)[0],401)
         self.assertEqual(self.request("POST","/logout","",admin)[0],303)
-        self.assertIn("Administrator login",self.request("GET","/admin",headers=admin)[2])
+        self.assertIn("Administrator sign-in",self.request("GET","/admin",headers=admin)[2])
     def test_release_hashing_is_cached_and_changes_are_rejected(self):
         old_certificate=gateway.CERTIFICATE
         gateway.CERTIFICATE="a"*64
@@ -92,3 +92,4 @@ class GatewayHTTPTest(unittest.TestCase):
             self.assertEqual(status,200);self.assertIn("frame-ancestors 'none'",headers["Content-Security-Policy"])
 
 if __name__=="__main__": unittest.main()
+
