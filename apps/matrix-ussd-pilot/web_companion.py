@@ -24,7 +24,7 @@ def session(h,a):
     return dict(zip(('user','installation','csrf','created','expires','recovery'),row),key=key)
 def admin_session(h,values):
     a=SimpleNamespace(**values);s=session(h,a)
-    if not s or not s['user'] or not a.GOOGLE_ADMIN_EMAILS:return ''
+    if not s or not s['user'] or not a.GOOGLE_ADMIN_EMAILS or time.time()-s['created']>=3600:return ''
     with a.activity_db() as c:p=profile(c,s['user'])
     return 'google:'+s['key'] if p and p['email'].lower() in a.GOOGLE_ADMIN_EMAILS else ''
 def remove_session(h,values):
@@ -94,7 +94,7 @@ def get(h,path,values):
         elif s['recovery']:
             old=s['key'];s,cookie=create_session(c,s['user'],s['installation'],604800);c.execute('DELETE FROM web_sessions WHERE token_hash=?',(old,))
         p=profile(c,s['user']) if s['user'] else None
-        if p:p['is_admin']=p['email'].lower() in a.GOOGLE_ADMIN_EMAILS
+        if p:p['is_admin']=p['email'].lower() in a.GOOGLE_ADMIN_EMAILS and now-s['created']<3600
         c.execute('INSERT INTO web_challenges VALUES(?,?,?,?,?)',(challenge,s['key'],digest(nonce),now,now+300))
         # Bound outstanding tabs/abandoned login attempts for this session.
         c.execute('DELETE FROM web_challenges WHERE id IN (SELECT id FROM web_challenges WHERE session_hash=? ORDER BY created DESC,rowid DESC LIMIT -1 OFFSET 8)',(s['key'],))

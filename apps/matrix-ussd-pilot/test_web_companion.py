@@ -1,5 +1,5 @@
 """HTTP identity, replay, lost-response and per-user scope checks."""
-import json,uuid
+import json,uuid,time
 from unittest.mock import patch
 from test_gateway import GatewayHTTPTest,gateway
 
@@ -47,6 +47,9 @@ class WebCompanionTest(GatewayHTTPTest):
   self.assertEqual(self.request('GET','/admin/activity',headers={'Cookie':cookie})[0],401)
   with patch.object(gateway,'GOOGLE_ADMIN_EMAILS',{'web@example.com'}):
    self.assertEqual(self.request('GET','/admin/activity',headers={'Cookie':cookie})[0],200)
+   with gateway.activity_db() as c:c.execute('UPDATE web_sessions SET created=? WHERE user_id=(SELECT user_id FROM web_sessions WHERE token_hash=?)',(int(time.time())-3601,__import__('web_companion').digest(cookie.split('=')[1])))
+   self.assertEqual(self.request('GET','/admin/activity',headers={'Cookie':cookie})[0],401)
+   self.assertEqual(self.request('GET','/api/web/history',headers={'Cookie':cookie})[0],200)
    self.assertEqual(self.request('POST','/logout','',{'Cookie':cookie,'Origin':gateway.ORIGIN})[0],303)
    self.assertEqual(self.request('GET','/admin/activity',headers={'Cookie':cookie})[0],401)
  def test_consent_nonce_and_public_assets(self):

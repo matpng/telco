@@ -1,7 +1,9 @@
 from web_ui import esc
+import hashlib
+from pathlib import Path
 def companion(home=False):
     intro='<div class="app-intro"><span class="eyebrow">Made for Papua New Guinea</span><h1>Your networks,<br>made simpler.</h1><p>Enquiries, voucher scanning and your activity. One Google account across the web and Android.</p></div>' if home else ''
-    return intro+'''
+    markup=intro+'''
 <link rel="stylesheet" href="/app-assets/app.css">
 <div class="mx-app" id="mx-app">
  <header class="app-header"><div><strong>MxUSSD</strong><small>Your networks, made simpler</small></div><a class="app-download" href="/download">Get Android ↗</a></header>
@@ -40,3 +42,8 @@ def companion(home=False):
 <script src="/app-assets/policy.js" defer></script>
 <script src="/app-assets/app.js" defer></script>
 '''
+
+    for name in ('app.css','policy.js','app.js'):
+        version=hashlib.sha256((Path(__file__).parent/'assets'/name).read_bytes()).hexdigest()[:12]
+        markup=markup.replace('/app-assets/'+name, '/app-assets/'+name+'?v='+version)
+    return markup
