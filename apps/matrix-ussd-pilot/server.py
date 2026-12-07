@@ -83,6 +83,7 @@ ACTIVITY_EVENTS={"app_open","screen_view","action","permission","scan_started","
 ACTIVITY_FIELDS={"screen","action","network","state","source","app_version","android_version","manufacturer","model","locale","timezone","cause","duration_ms","pin_length","candidate_count","image_width","image_height","brightness","sharpness","layout","count","dropped"}
 ACTIVITY_RATE={}
 GOOGLE_CLIENT_ID=os.getenv("GOOGLE_WEB_CLIENT_ID","")
+GOOGLE_AUTH_ENABLED=os.getenv("GOOGLE_AUTH_ENABLED","false").lower() in ("true","1","yes")
 GOOGLE_ADMIN_EMAILS={value.strip().lower() for value in os.getenv("GOOGLE_ADMIN_EMAILS","").split(",") if value.strip()}
 GOOGLE_CERT_LOCK=threading.Lock()
 GOOGLE_CERT_CACHE={}
@@ -168,7 +169,7 @@ def activity_identity(h):
 def activity_user(h):
     identity=activity_identity(h)
     if not identity:return None
-    with activity_db() as c:row=c.execute("SELECT u.id,i.token_hash FROM app_installations i JOIN app_users u ON u.id=i.user_id WHERE i.id=? AND i.revoked=0 AND u.revoked=0 AND u.google_sub IS NOT NULL",(identity[0],)).fetchone()
+    with activity_db() as c:row=c.execute("SELECT u.id,i.token_hash FROM app_installations i JOIN app_users u ON u.id=i.user_id WHERE i.id=? AND i.revoked=0 AND u.revoked=0 AND (u.google_sub IS NOT NULL OR ?=0)",(identity[0],int(GOOGLE_AUTH_ENABLED))).fetchone()
     return row[0] if row and hmac.compare_digest(row[1],identity[1]) else None
 
 def google_profile(identity):
@@ -180,6 +181,7 @@ def google_profile(identity):
 def google_auth_post(h,path,raw):
     if not path.startswith('/api/auth/'):return False
     def send(code,data):h.send(code,json.dumps(data),'application/json');return True
+    if not GOOGLE_AUTH_ENABLED:return send(410,{'error':'Google sign-in is temporarily disabled. Update MxUSSD to continue without Google.'})
     if not GOOGLE_CLIENT_ID:return send(503,{'error':'Google sign-in setup is pending. Please try again after the administrator connects MxUSSD.'})
     identity=activity_identity(h)
     if not identity:return send(401,{'error':'Installation credential required'})
@@ -270,7 +272,12 @@ def activity_post(h,path,raw):
         if not isinstance(data,dict):return send(400,{"error":"Invalid activity request"})
         now=int(time.time())
         if path=="/api/activity/register":
-            return send(410,{"error":"Google sign-in is required. Update MxUSSD and continue with Google."})
+            import device_access
+            from types import SimpleNamespace
+            address=hashlib.sha256((h.headers.get('X-Real-IP',h.client_address[0])+PASSWORD).encode()).hexdigest()
+            if not activity_limit('device-register:'+address,120,300):return send(429,{'error':'Too many profile attempts. Wait a few minutes and retry.'})
+            code,result=device_access.register(SimpleNamespace(**globals()),activity_identity(h),data)
+            return send(code,result)
         uid=activity_user(h)
         if not uid:return send(401,{"error":"Activity credential rejected"})
         installation=activity_identity(h)[0]
@@ -278,9 +285,12 @@ def activity_post(h,path,raw):
         if path=="/api/activity/profile":
             with activity_db() as c:
                 old=c.execute("SELECT name,phone,email FROM app_users WHERE id=?",(uid,)).fetchone()
+                is_device=c.execute("SELECT google_sub IS NULL FROM app_users WHERE id=?",(uid,)).fetchone()[0]
                 phone=data.get('phone','')
                 if not isinstance(phone,str) or (phone and (not re.fullmatch(r'[+0-9 ()-]{7,32}',phone) or not 7<=len(re.sub(r'\D','',phone))<=15)):raise ValueError('Invalid phone')
-                profile=[old[0],phone.strip(),old[2]]
+                name=data.get("name",old[0]) if is_device or not GOOGLE_AUTH_ENABLED else old[0]
+                if not isinstance(name,str) or not 1<=len(name.strip())<=100:raise ValueError("Invalid profile name")
+                profile=[name.strip(),phone.strip(),old[2]]
                 c.execute("UPDATE app_users SET name=?,phone=?,email=?,last_seen=? WHERE id=?",(*profile,now,uid))
                 if old!=tuple(profile):
                     c.execute("INSERT INTO app_profiles VALUES(?,?,?,?,?)",(uid,now,*profile))
@@ -336,11 +346,11 @@ def activity_admin(h,path):
             value=str(v);return "'"+value if value.startswith(("=","+","-","@")) else value
         for row in rows:writer.writerow([cell(v) for v in (row[0],row[5],row[6],row[1],row[2],row[3],row[4])])
         h.send(200,out.getvalue(),"text/csv; charset=utf-8",{"Content-Disposition":'attachment; filename="mxussd-activity.csv"'});return True
-    header=head("App intelligence","MxUSSD users & activity","Google sign-in identifies each user across installations. Mobile numbers are optional and user-provided. Server records are independent of local phone history.")
+    header=head("App intelligence","MxUSSD users & activity","Google sign-in is temporarily disabled. New activity uses a device profile; optional details are user-provided. Previous Google-linked records remain independent of local history.")
     summary='<section class="grid"><div class="card"><h2>'+str(totals[0])+'</h2><p>Events in the last 24 hours</p></div><div class="card"><h2>'+str(totals[1])+'</h2><p>Active users in 24 hours</p></div><div class="card"><h2>'+str(totals[2])+'</h2><p>Sessions in 24 hours</p></div></section>'
     navigation='<div class="actions"><a class="btn secondary" href="/admin">Gateway administration</a><a class="btn secondary" href="/admin/users">Users</a><a class="btn secondary" href="/admin/activity">All activity</a><a class="btn secondary" href="/admin/activity/export?user='+esc(uid)+'&event='+esc(kind)+'&version='+esc(version)+'&page='+str(page_number)+'">Export this page as CSV</a></div>'
     user_rows=''.join('<tr><td><a href="/admin/activity?user='+esc(row[0])+'">'+esc(row[1] or row[0])+'</a><br><span class="small">'+esc(row[0])+'</span></td><td>'+esc(row[2])+'<br>'+esc(row[3])+'</td><td>'+esc(format_time(row[5]))+'</td><td>'+str(row[6])+' events<br>'+str(row[7])+' sessions in 7 days<br>'+('Heavy' if row[7]>=20 else 'Regular' if row[7]>=5 else 'Light')+' usage</td><td>'+esc(row[8])+'</td></tr>' for row in users)
-    user_table='<section class="card"><h2>Users</h2><form method="get" action="/admin/users"><label>Search name, mobile, email or ID<input name="q" value="'+esc(search)+'" maxlength="100"></label><button class="btn secondary">Find user</button></form><p class="small">Usage levels are based on sessions in the last seven days. Google account subject IDs link installations; an email address alone never links two accounts.</p><div class="table-wrap"><table><thead><tr><th>User</th><th>Profile</th><th>Last seen (PNG)</th><th>Usage</th><th>Review</th></tr></thead><tbody>'+user_rows+'</tbody></table></div><a href="/admin/users?page='+str(page_number+1)+'&q='+esc(search)+'">Next users →</a></section>'
+    user_table='<section class="card"><h2>Users</h2><form method="get" action="/admin/users"><label>Search name, mobile, email or ID<input name="q" value="'+esc(search)+'" maxlength="100"></label><button class="btn secondary">Find user</button></form><p class="small">Usage levels are based on sessions in the last seven days. Profiles are identified by their device or browser while Google sign-in is disabled. Existing Google-linked history is retained.</p><div class="table-wrap"><table><thead><tr><th>User</th><th>Profile</th><th>Last seen (PNG)</th><th>Usage</th><th>Review</th></tr></thead><tbody>'+user_rows+'</tbody></table></div><a href="/admin/users?page='+str(page_number+1)+'&q='+esc(search)+'">Next users →</a></section>'
     event_rows=[]
     for row in rows:
         meta=json.loads(row[4]);layout=meta.pop("layout",None)
@@ -407,6 +417,8 @@ class H(BaseHTTPRequestHandler):
         if interactive:
             policy="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client https://www.gstatic.com/firebasejs/ 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; connect-src 'self' https://accounts.google.com/gsi/ https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://mxussd.firebaseapp.com; frame-src https://accounts.google.com/gsi/ https://mxussd.firebaseapp.com; img-src 'self' blob: data: https://*.gstatic.com; worker-src 'self' blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
             self.send_header("Cross-Origin-Opener-Policy","same-origin-allow-popups")
+        if interactive and not GOOGLE_AUTH_ENABLED:
+            policy="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; worker-src 'self' blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
         self.send_header("Content-Security-Policy",policy)
         for k,v in (extra or {}).items(): self.send_header(k,v)
         self.end_headers()
@@ -454,7 +466,7 @@ class H(BaseHTTPRequestHandler):
             if not current: return self.send(401,'{"error":"unauthorized"}',"application/json")
             return self.send(200,json.dumps({"id":current[0],"name":current[1],"origin":ORIGIN}),"application/json")
         if path=="/admin":
-            if not self.session(): return self.view("Administrator login",login())
+            if not self.session(): return self.view("Administrator login",login(google_enabled=GOOGLE_AUTH_ENABLED))
             with db() as c:
                 rows=c.execute("SELECT device,command,status,response,received FROM results ORDER BY received DESC LIMIT 100").fetchall()
                 devices=c.execute("SELECT id,name,revoked FROM devices ORDER BY created DESC").fetchall()
@@ -505,10 +517,10 @@ class H(BaseHTTPRequestHandler):
                         ATTEMPTS[key]=[t for t in ATTEMPTS[key] if now-t<300]
                         if not ATTEMPTS[key]: del ATTEMPTS[key]
                     times=ATTEMPTS.setdefault(address,[])
-                    if len(times)>=12: return self.view("Try again later",login("Too many sign-in attempts. Wait five minutes, then try again."),429)
+                    if len(times)>=12: return self.view("Try again later",login("Too many sign-in attempts. Wait five minutes, then try again.",GOOGLE_AUTH_ENABLED),429)
                     times.append(now)
                 pw=parse_qs(raw.decode()).get("password",[""])[0]
-                if not hmac.compare_digest(pw.encode(),PASSWORD.encode()): return self.view("Sign-in unsuccessful",login("That password was not accepted. Check it and try again."),403)
+                if not hmac.compare_digest(pw.encode(),PASSWORD.encode()): return self.view("Sign-in unsuccessful",login("That password was not accepted. Check it and try again.",GOOGLE_AUTH_ENABLED),403)
                 s=secrets.token_hex(32)
                 with LOCK:
                     for key in list(SESSIONS):
@@ -548,7 +560,7 @@ if __name__=="__main__":
     DATA.mkdir(parents=True,exist_ok=True)
     (DATA/"releases").mkdir(exist_ok=True)
     with activity_db():pass
-    if GOOGLE_CLIENT_ID:
+    if GOOGLE_CLIENT_ID and GOOGLE_AUTH_ENABLED:
         # Load verification code before accepting interactive sign-in requests.
         from google.oauth2 import id_token
         from google.auth.transport.requests import Request

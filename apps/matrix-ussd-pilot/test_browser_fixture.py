@@ -12,7 +12,7 @@ signer=crypt.RSASigner.from_string(key.read_bytes(),key_id='ui-test')
 class Reply:status=200;data=json.dumps({'ui-test':cert.read_text()}).encode()
 transport=patch('google.auth.transport.requests.Request',return_value=lambda *a,**k:Reply());transport.start()
 server.DATA=root/'data';server.DATA.mkdir();(server.DATA/'releases').mkdir()
-server.PASSWORD='isolated-ui-test-password-only';server.GOOGLE_CLIENT_ID='ui-test.apps.googleusercontent.com';server.ORIGIN='http://localhost:8767'
+server.GOOGLE_AUTH_ENABLED=os.getenv('MXUSSD_UI_MODE')!='device';server.PASSWORD='isolated-ui-test-password-only';server.GOOGLE_CLIENT_ID='ui-test.apps.googleusercontent.com';server.ORIGIN='http://localhost:8767'
 class Fixture(server.H):
  def do_POST(self):
   if self.path=='/fixture/token':

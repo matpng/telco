@@ -79,7 +79,7 @@ def main(source):
     account=pwd.getpwnam('matrixussd-gw')
     backend=ROOT/'releases'/('performance-'+stamp);backend.mkdir()
     backend.chmod(0o750);os.chown(backend,0,account.pw_gid)
-    for name in ('server.py','web_ui.py','web_companion.py','web_app_ui.py','test_gateway.py'):
+    for name in ('server.py','web_ui.py','web_companion.py','web_app_ui.py','device_access.py','test_gateway.py'):
         shutil.copyfile(source/name,backend/name);(backend/name).chmod(0o640);os.chown(backend/name,0,account.pw_gid)
     (backend/'.env').symlink_to(ROOT/'runtime.env')
     shutil.copytree(source/'assets',static/'app-assets')
@@ -99,6 +99,7 @@ def main(source):
 '''
     basic="default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
     interactive="default-src 'none'; script-src 'self' https://accounts.google.com/gsi/client https://www.gstatic.com/firebasejs/ 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; connect-src 'self' https://accounts.google.com/gsi/ https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://mxussd.firebaseapp.com; frame-src https://accounts.google.com/gsi/ https://mxussd.firebaseapp.com; img-src 'self' blob: data: https://*.gstatic.com; worker-src 'self' blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    if not server.GOOGLE_AUTH_ENABLED:interactive="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob: data:; worker-src 'self' blob:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
     locations=[]
     for route,filename in routes.items():
         kind='application/json' if filename.endswith('.json') else 'text/html'

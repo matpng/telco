@@ -5,7 +5,7 @@ from test_gateway import GatewayHTTPTest,gateway
 
 class WebCompanionTest(GatewayHTTPTest):
  def setUp(self):
-  self.tokens={};self.patches=[patch.object(gateway,'GOOGLE_CLIENT_ID','123.apps.googleusercontent.com'),patch.object(gateway,'verify_google_token',side_effect=lambda token:self.tokens[token])]
+  self.tokens={};self.patches=[patch.object(gateway,'GOOGLE_AUTH_ENABLED',True),patch.object(gateway,'GOOGLE_CLIENT_ID','123.apps.googleusercontent.com'),patch.object(gateway,'verify_google_token',side_effect=lambda token:self.tokens[token])]
   for p in self.patches:p.start()
   gateway.ACTIVITY_RATE.clear()
  def tearDown(self):

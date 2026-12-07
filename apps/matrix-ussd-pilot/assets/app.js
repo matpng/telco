@@ -5,7 +5,7 @@ let boot=null,me=null,working=false,pending=null,auth=null,firebase=null,network
 const status=(text,error=false)=>{$('connection').textContent=text;$('connection').classList.toggle('error',error);};
 function authError(text){$('auth-error').textContent=text;$('auth-error').hidden=!text;}
 function setBusy(value){working=value;button();}
-function button(){$('google-button').disabled=working||!boot||!auth||!$('consent').checked;}
+function button(){$('google-button').disabled=working||!boot||(boot.google_enabled&&!auth)||!$('consent').checked;}
 async function api(path,body,timeout=30000){
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),timeout);
  try{const r=await fetch(path,{method:body===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',signal:controller.signal,headers:body===undefined?{}:{'Content-Type':'application/json','X-Mx-CSRF':boot?.csrf||''},body:body===undefined?undefined:JSON.stringify(body)});let data;try{data=await r.json();}catch{throw Error('The service is temporarily busy. Please try again.');}if(!r.ok){if(me&&(r.status===401||r.status===403)&&path!=='/api/web/logout')setTimeout(start,0);const e=Error(data.error||'The request could not complete.');e.status=r.status;throw e;}return data;
@@ -36,13 +36,15 @@ async function receive(token,provider){
 async function start(){
  if(working)return;
  authError('');status('Connecting securely…');$('retry-connection').hidden=true;
- try{boot=await api('/api/web/session');if(boot.profile&&!(new URLSearchParams(location.search).get('next')==='admin'&&!boot.profile.is_admin)){activate(boot.profile);return;}me=null;$('workspace').hidden=true;$('sign-in').hidden=false;status('Choose your Google account to continue.');loadGoogle();if(!auth)prepareFirebase();else button();}
+ try{boot=await api('/api/web/session');if(!boot.google_enabled&&new URLSearchParams(location.search).get('next')==='admin'){location.assign('/admin');return;}if(boot.profile&&!(new URLSearchParams(location.search).get('next')==='admin'&&!boot.profile.is_admin)){activate(boot.profile);return;}me=null;$('workspace').hidden=true;$('sign-in').hidden=false;status(boot.google_enabled?'Choose your Google account to continue.':'Google sign-in is off · Continue without an account.');if(boot.google_enabled){loadGoogle();if(!auth)prepareFirebase();else button();}else button();}
  catch(e){authError(e.message);status('Could not connect to MxUSSD.',true);$('retry-connection').hidden=false;button();}
 }
 function activate(p){if(p.is_admin&&new URLSearchParams(location.search).get('next')==='admin'){location.assign('/admin');return;}me=p;$('sign-in').hidden=true;$('workspace').hidden=false;$('account-name').textContent=p.name;$('profile-summary').textContent=p.name+'\n'+p.email+'\nUser ID: '+p.user_id;$('phone').value=p.phone||'';status('Signed in securely · '+(navigator.onLine?'Connected':'Offline'));window.google?.accounts?.id?.cancel();event('app_open');pump();}
 $('consent').onchange=()=>{button();if($('consent').checked&&pending){const p=pending;pending=null;receive(p.token,p.provider);}};
-$('google-button').onclick=()=>{
- if(!auth||working)return;
+$('google-button').onclick=async()=>{
+ if(working)return;
+ if(!boot.google_enabled){setBusy(true);authError('');try{const d=await api('/api/web/auth/device',{consent:true,challenge:boot.challenge});boot.csrf=d.csrf;activate(d.profile);}catch(e){try{const d=await api('/api/web/session');if(d.profile){boot=d;activate(d.profile);return;}}catch{}authError(e.message);$('retry-connection').hidden=false;}finally{setBusy(false);}return;}
+ if(!auth)return;
  // Invoke synchronously from the user gesture so popup blockers can allow it.
  const promise=firebase.signInWithPopup(auth,new firebase.GoogleAuthProvider());setBusy(true);authError('');status('Choose your Google account in the Google window…');
  bounded(promise,120000,'The Google window took too long. Close it and try again.').then(async r=>{const token=await r.user.getIdToken();setBusy(false);await receive(token,'firebase');}).catch(e=>{setBusy(false);const messages={'auth/popup-closed-by-user':'Sign-in was cancelled. Continue with Google when you are ready.','auth/popup-blocked':'Your browser blocked the Google window. Allow popups for MxUSSD, then retry.','auth/unauthorized-domain':'Google sign-in is not yet enabled for this website. The administrator must authorize ussd.matrixpng.net.','auth/network-request-failed':'Google could not connect. Check internet access and try again.'};authError(messages[e.code]||(e.message==='The Google window took too long. Close it and try again.'?e.message:'Google sign-in could not complete. Please try again.'));status('Sign-in is waiting.');});
@@ -79,7 +81,7 @@ async function scan(file){if(!file||scanBusy)return;if(file.size>15*1024*1024){$
 $('camera').onchange=e=>scan(e.target.files[0]);$('upload').onchange=e=>scan(e.target.files[0]);
 async function history(refresh=true){if(refresh){try{remote=(await api('/api/web/history')).events;}catch(e){status(e.message,true);}}const q=$('history-search').value.toLowerCase(),rows=[...read(historyKey()).map(x=>({title:x.label+' · '+x.network,detail:x.state,at:x.at})),...remote.map(x=>({title:x.event.replaceAll('_',' ')+(x.data.network?' · '+x.data.network:''),detail:(x.data.state||'Service activity')+(x.data.source==='web'?' · Web':' · Android'),at:x.received*1000}))].sort((a,b)=>b.at-a.at).filter(x=>(x.title+' '+x.detail).toLowerCase().includes(q));$('history-list').replaceChildren();for(const x of rows){const row=document.createElement('div');row.className='history-row';const title=document.createElement('strong'),detail=document.createElement('span'),date=document.createElement('small');title.textContent=x.title;detail.textContent=x.detail;date.textContent=new Date(x.at).toLocaleString();row.append(title,detail,date);$('history-list').append(row);}if(!rows.length)$('history-list').textContent='No matching activity yet.';}
 $('history-search').oninput=()=>history(false);$('refresh-history').onclick=()=>history();$('clear-history').onclick=()=>{localStorage.removeItem(historyKey());event('local_history_cleared',{state:'cleared',screen:'history'});history(false);status('This browser’s history was cleared. Server activity remains.');};
-$('save-profile').onclick=async()=>{try{const d=await api('/api/web/profile',{phone:$('phone').value.trim()});me=d.profile;status('Mobile number saved. Google name and email remain verified.');}catch(e){status(e.message,true);}};
+$('save-profile').onclick=async()=>{try{const d=await api('/api/web/profile',{phone:$('phone').value.trim()});me=d.profile;status('Mobile number saved.');}catch(e){status(e.message,true);}};
 $('sign-out').onclick=async()=>{try{await api('/api/web/logout',{});localStorage.removeItem(queueKey());localStorage.removeItem(historyKey());me=null;remote=[];$('pin').value='';$('candidates').replaceChildren();$('consent').checked=false;pending=null;sessionStorage.setItem('mx-signed-out','1');window.google?.accounts?.id?.disableAutoSelect();if(auth)await firebase.signOut(auth);await start();}catch(e){status(e.message,true);}};
 window.addEventListener('pagehide',()=>{$('pin').value='';$('candidates').replaceChildren();pending=null;});
 validate();start();

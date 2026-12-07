@@ -24,7 +24,7 @@ def session(h,a):
     return dict(zip(('user','installation','csrf','created','expires','recovery'),row),key=key)
 def admin_session(h,values):
     a=SimpleNamespace(**values);s=session(h,a)
-    if not s or not s['user'] or not a.GOOGLE_ADMIN_EMAILS or time.time()-s['created']>=3600:return ''
+    if not a.GOOGLE_AUTH_ENABLED or not s or not s['user'] or not a.GOOGLE_ADMIN_EMAILS or time.time()-s['created']>=3600:return ''
     with a.activity_db() as c:p=profile(c,s['user'])
     return 'google:'+s['key'] if p and p['email'].lower() in a.GOOGLE_ADMIN_EMAILS else ''
 def remove_session(h,values):
@@ -79,7 +79,7 @@ def get(h,path,values):
         h.send(200,file.read_bytes(),kinds.get(file.suffix,'application/octet-stream'));return True
     if path in ('/','/app','/app/','/signin','/signin/'):
         from web_app_ui import companion
-        h.view('MxUSSD · Your networks',companion(path=='/'));return True
+        h.view('MxUSSD · Your networks',companion(path=='/',a.GOOGLE_AUTH_ENABLED));return True
     s=session(h,a)
     if path=='/api/web/history':
         if not s or not s['user']:return reply(h,401,{'error':'Sign in to view your activity.'})
@@ -94,11 +94,11 @@ def get(h,path,values):
         elif s['recovery']:
             old=s['key'];s,cookie=create_session(c,s['user'],s['installation'],604800);c.execute('DELETE FROM web_sessions WHERE token_hash=?',(old,))
         p=profile(c,s['user']) if s['user'] else None
-        if p:p['is_admin']=p['email'].lower() in a.GOOGLE_ADMIN_EMAILS and now-s['created']<3600
+        if p:p['is_admin']=a.GOOGLE_AUTH_ENABLED and p['email'].lower() in a.GOOGLE_ADMIN_EMAILS and now-s['created']<3600
         c.execute('INSERT INTO web_challenges VALUES(?,?,?,?,?)',(challenge,s['key'],digest(nonce),now,now+300))
         # Bound outstanding tabs/abandoned login attempts for this session.
         c.execute('DELETE FROM web_challenges WHERE id IN (SELECT id FROM web_challenges WHERE session_hash=? ORDER BY created DESC,rowid DESC LIMIT -1 OFFSET 8)',(s['key'],))
-    return reply(h,200,{'profile':p,'csrf':s['csrf'],'challenge':challenge,'nonce':nonce,'client_id':a.GOOGLE_CLIENT_ID,'firebase':FIREBASE},cookie)
+    return reply(h,200,{'google_enabled':a.GOOGLE_AUTH_ENABLED,'profile':p,'csrf':s['csrf'],'challenge':challenge,'nonce':nonce,'client_id':a.GOOGLE_CLIENT_ID if a.GOOGLE_AUTH_ENABLED else '', 'firebase':FIREBASE if a.GOOGLE_AUTH_ENABLED else {}},cookie)
 def post(h,path,raw,values):
     if not path.startswith('/api/web/'):return False
     a=SimpleNamespace(**values)
@@ -111,7 +111,25 @@ def post(h,path,raw,values):
         d=json.loads(raw)
         if not isinstance(d,dict):raise ValueError()
         now=int(time.time())
+        if path=='/api/web/auth/device':
+            if a.GOOGLE_AUTH_ENABLED:return reply(h,410,{'error':'Use Google sign-in while it is enabled.'})
+            if d.get('consent') is not True:return reply(h,400,{'error':'Agree to the service-data notice to continue.'})
+            with a.activity_db() as c:
+                c.execute('BEGIN IMMEDIATE')
+                if not c.execute('DELETE FROM web_challenges WHERE id=? AND session_hash=? AND expires>=?',(d.get('challenge',''),s['key'],now)).rowcount:return reply(h,401,{'error':'This page expired. Reload and try again.'})
+                if s['user']:uid=s['user']
+                else:
+                    uid=s['installation'];name='App user '+uid[:8]
+                    c.execute('INSERT INTO app_users(id,installation,token_hash,created,last_seen,name,phone,email) VALUES(?,?,?,?,?,?,?,?)',(uid,'device:'+uid,'',now,now,name,'',''))
+                    c.execute('INSERT INTO app_installations VALUES(?,?,?,?,?,0)',(s['installation'],uid,digest(secrets.token_urlsafe(32)),now,now))
+                    c.execute('INSERT INTO app_profiles VALUES(?,?,?,?,?)',(uid,now,name,'',''))
+                    c.execute("INSERT INTO app_admin_audit(action,user_id,created) VALUES('web_device_profile_created',?,?)",(uid,now))
+                c.execute('UPDATE web_sessions SET user_id=?,expires=?,recovery=1 WHERE token_hash=?',(uid,now+60,s['key']))
+                signed,cookie=create_session(c,uid,s['installation'],604800)
+                p=profile(c,uid);p['is_admin']=False
+            return reply(h,200,{'profile':p,'csrf':signed['csrf']},cookie)
         if path=='/api/web/auth/google':
+            if not a.GOOGLE_AUTH_ENABLED:return reply(h,410,{'error':'Google sign-in is temporarily disabled. Continue without Google.'})
             if d.get('consent') is not True:return reply(h,400,{'error':'Please agree to the service-data notice before continuing.'})
             token=d.get('id_token','');provider=d.get('provider','google')
             with a.activity_db() as c:challenge=c.execute('SELECT nonce_hash,created,expires FROM web_challenges WHERE id=? AND session_hash=?',(d.get('challenge',''),s['key'])).fetchone()

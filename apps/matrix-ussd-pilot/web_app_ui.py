@@ -1,7 +1,7 @@
 from web_ui import esc
 import hashlib
 from pathlib import Path
-def companion(home=False):
+def companion(home=False,google_enabled=True):
     intro='<div class="app-intro"><span class="eyebrow">Made for Papua New Guinea</span><h1>Your networks,<br>made simpler.</h1><p>Enquiries, voucher scanning and your activity. One Google account across the web and Android.</p></div>' if home else ''
     markup=intro+'''
 <link rel="stylesheet" href="/app-assets/app.css">
@@ -43,6 +43,8 @@ def companion(home=False):
 <script src="/app-assets/app.js" defer></script>
 '''
 
+    if not google_enabled:
+        markup=markup.replace('One Google account across the web and Android.','No account needed. Use the web companion or native Android app.').replace('Free · Google sign-in required','Free · No Google sign-in required').replace('Use your Google account to keep the same profile across devices.','Continue with a device profile. No Google account or password is needed.').replace('Your Google name/email, app usage, device details and scan/top-up diagnostics','Your optional profile details, app usage, device details and scan/top-up diagnostics').replace('Browser Google sign-in uses this app’s dedicated Firebase project.','Google sign-in is temporarily disabled.').replace('<span class="google-g" aria-hidden="true">G</span>Continue with Google','Continue').replace('One Tap appears automatically when Google and your browser allow it. You can always use the Google button.','Enquiries and voucher scanning work without a Google account.').replace('Google account</span>','App profile</span>').replace('<h3>Google profile</h3>','<h3>App profile</h3>').replace('Sign out & clear local data','Clear local profile & history')
     for name in ('app.css','policy.js','app.js'):
         version=hashlib.sha256((Path(__file__).parent/'assets'/name).read_bytes()).hexdigest()[:12]
         markup=markup.replace('/app-assets/'+name, '/app-assets/'+name+'?v='+version)

@@ -4,6 +4,7 @@ from test_gateway import GatewayHTTPTest,gateway
 class ActivityHTTPTest(GatewayHTTPTest):
     def setUp(self):
         super().setUp()
+        self.mode=patch.object(gateway,"GOOGLE_AUTH_ENABLED",True);self.mode.start()
         self.claims={};self.client=patch.object(gateway,'GOOGLE_CLIENT_ID','123.apps.googleusercontent.com');self.client.start()
         def verify(token):
             if token not in self.claims:raise ValueError('Invalid token')
@@ -11,7 +12,7 @@ class ActivityHTTPTest(GatewayHTTPTest):
         self.verifier=patch.object(gateway,'verify_google_token',side_effect=verify);self.verifier.start()
         gateway.ACTIVITY_RATE.clear()
     def tearDown(self):
-        self.verifier.stop();self.client.stop();super().tearDown()
+        self.verifier.stop();self.client.stop();self.mode.stop();super().tearDown()
     def identity(self):
         return {'Authorization':'Bearer '+str(uuid.uuid4())+'.'+'a'*43,'Content-Type':'application/json'}
     def register(self,headers,subject=None):
