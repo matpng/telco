@@ -12,11 +12,24 @@ CERTIFICATE=os.getenv("RELEASE_CERTIFICATE_SHA256","").replace(":", "").lower()
 LOCK=threading.Lock()
 SESSIONS={}
 ATTEMPTS={}
+SCHEMA_LOCK=threading.Lock()
+BASE_SCHEMA_KEY=None
+ACTIVITY_SCHEMA_KEY=None
+class ClosingConnection(sqlite3.Connection):
+    def __exit__(self,*args):
+        try:return super().__exit__(*args)
+        finally:self.close()
 def esc(x): return html.escape(str(x),quote=True)
 def db():
-    c=sqlite3.connect(DATA/"results.sqlite3",timeout=10)
-    c.execute("CREATE TABLE IF NOT EXISTS results(id TEXT PRIMARY KEY,device TEXT,command TEXT,status TEXT,response TEXT,received INTEGER)")
-    c.execute("CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,name TEXT NOT NULL,token_hash TEXT UNIQUE NOT NULL,created INTEGER NOT NULL,revoked INTEGER NOT NULL DEFAULT 0)")
+    global BASE_SCHEMA_KEY,ACTIVITY_SCHEMA_KEY
+    path=DATA/'results.sqlite3';c=sqlite3.connect(path,timeout=10,factory=ClosingConnection)
+    key=(str(path.resolve()),path.stat().st_ino)
+    with SCHEMA_LOCK:
+        if BASE_SCHEMA_KEY!=key:
+            c.execute('PRAGMA journal_mode=WAL')
+            c.execute("CREATE TABLE IF NOT EXISTS results(id TEXT PRIMARY KEY,device TEXT,command TEXT,status TEXT,response TEXT,received INTEGER)")
+            c.execute("CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,name TEXT NOT NULL,token_hash TEXT UNIQUE NOT NULL,created INTEGER NOT NULL,revoked INTEGER NOT NULL DEFAULT 0)")
+            c.commit();BASE_SCHEMA_KEY=key;ACTIVITY_SCHEMA_KEY=None
     return c
 def device(authorization):
     if not authorization.startswith("Bearer "): return None
@@ -70,7 +83,30 @@ ACTIVITY_EVENTS={"app_open","screen_view","action","permission","scan_started","
 ACTIVITY_FIELDS={"screen","action","network","state","source","app_version","android_version","manufacturer","model","locale","timezone","cause","duration_ms","pin_length","candidate_count","image_width","image_height","brightness","sharpness","layout","count","dropped"}
 ACTIVITY_RATE={}
 GOOGLE_CLIENT_ID=os.getenv("GOOGLE_WEB_CLIENT_ID","")
+GOOGLE_CERT_LOCK=threading.Lock()
+GOOGLE_CERT_CACHE={}
+def cached_google_request(transport,kid,*args,**kwargs):
+    url=args[0] if args else kwargs.get('url','')
+    kwargs['timeout']=8
+    with GOOGLE_CERT_LOCK:
+        now=time.monotonic();cached=GOOGLE_CERT_CACHE.get(url)
+        if cached and now<cached['expires'] and (kid in cached['keys'] or now-cached['created']<10):return cached['response']
+        response=transport(*args,**kwargs)
+        if response.status==200:
+            keys=json.loads(response.data)
+            headers=getattr(response,'headers',{})
+            age=re.search(r'max-age=(\d+)',headers.get('cache-control',headers.get('Cache-Control','')))
+            ttl=min(int(age[1]),3600) if age else 300
+            GOOGLE_CERT_CACHE[url]={'response':response,'keys':keys,'created':now,'expires':now+ttl}
+        return response
 def verify_google_token(token):
+    # Reject malformed/unexpected algorithms before loading libraries or fetching keys.
+    import base64
+    if not isinstance(token,str) or len(token)>10000 or not re.fullmatch(r'[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+',token):raise ValueError('Malformed Google token')
+    try:
+        encoded=token.split('.')[0];header=json.loads(base64.urlsafe_b64decode(encoded+'='*((-len(encoded))%4)))
+        if header.get('alg')!='RS256' or not isinstance(header.get('kid'),str) or not 1<=len(header['kid'])<=128:raise ValueError('Unexpected Google token header')
+    except (ValueError,TypeError,AttributeError) as error:raise ValueError('Malformed Google token') from error
     # The official library validates signature, issuer, audience and expiry.
     from google.oauth2 import id_token
     from google.auth.transport.requests import Request
@@ -79,8 +115,7 @@ def verify_google_token(token):
     with requests.Session() as session:
         transport=Request(session=session)
         def bounded_request(*args,**kwargs):
-            kwargs['timeout']=10
-            return transport(*args,**kwargs)
+            return cached_google_request(transport,header['kid'],*args,**kwargs)
         try:claims=id_token.verify_oauth2_token(token,bounded_request,GOOGLE_CLIENT_ID)
         except TransportError:raise
         except GoogleAuthError as error:raise ValueError('Google identity rejected') from error
@@ -112,8 +147,11 @@ def activity_schema(c):
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS app_users_google_sub ON app_users(google_sub) WHERE google_sub IS NOT NULL")
     c.commit()
 def activity_db():
+    global ACTIVITY_SCHEMA_KEY
     c=db()
-    activity_schema(c)
+    with SCHEMA_LOCK:
+        if ACTIVITY_SCHEMA_KEY!=BASE_SCHEMA_KEY:
+            activity_schema(c);ACTIVITY_SCHEMA_KEY=BASE_SCHEMA_KEY
     return c
 def activity_identity(h):
     value=h.headers.get("Authorization","")
@@ -320,7 +358,10 @@ def activity_backup():
     directory=DATA/"activity-backups";directory.mkdir(exist_ok=True);directory.chmod(0o700)
     stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d")
     target=directory/("mxussd-activity-"+stamp+".sqlite3")
-    with activity_db() as source,sqlite3.connect(target) as destination:source.backup(destination)
+    with activity_db() as source:
+        destination=sqlite3.connect(target)
+        try:source.backup(destination);destination.commit()
+        finally:destination.close()
     target.chmod(0o600)
     with target.open("rb") as stream:digest=hashlib.file_digest(stream,"sha256").hexdigest()
     (directory/("mxussd-activity-"+stamp+".json")).write_text(json.dumps({"file":target.name,"sha256":digest,"created":int(time.time())}))
@@ -480,5 +521,11 @@ if __name__=="__main__":
     if len(PASSWORD)<16 or not ORIGIN.startswith("https://"): raise SystemExit("Configure a strong admin password and HTTPS origin")
     DATA.mkdir(parents=True,exist_ok=True)
     (DATA/"releases").mkdir(exist_ok=True)
+    with activity_db():pass
+    if GOOGLE_CLIENT_ID:
+        # Load verification code before accepting interactive sign-in requests.
+        from google.oauth2 import id_token
+        from google.auth.transport.requests import Request
+        import requests
     ThreadingHTTPServer((os.getenv("BIND_HOST","0.0.0.0"),int(os.getenv("PORT","8080"))),H).serve_forever()
 

@@ -76,5 +76,9 @@ class ActivityHTTPTest(GatewayHTTPTest):
         gateway.activity_backup()
         copies=list((gateway.DATA/'activity-backups').glob('*.sqlite3'));self.assertTrue(copies)
         with sqlite3.connect(copies[0]) as c:self.assertEqual(c.execute('SELECT COUNT(*) FROM app_activity WHERE user_id=?',(uid,)).fetchone()[0],1)
+        # A restore needs only the snapshot file, not a WAL sidecar from the host.
+        import shutil
+        restored=gateway.DATA/'standalone-restored.sqlite3';shutil.copyfile(copies[0],restored)
+        with sqlite3.connect(restored) as c:self.assertEqual(c.execute('SELECT COUNT(*) FROM app_activity WHERE user_id=?',(uid,)).fetchone()[0],1)
 if __name__=='__main__':
     import unittest;unittest.main()
