@@ -1,6 +1,6 @@
 const {chromium}=require('playwright'),assert=require('node:assert/strict');let page,browser;
 (async()=>{
- browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width:390,height:844},colorScheme:'dark'});page=await context.newPage();const requests=[],errors=[];page.on('request',r=>requests.push(r.url()));page.on('pageerror',e=>errors.push(e.message));
+ browser=await chromium.launch({headless:true,...(process.env.MXUSSD_CHROMIUM?{executablePath:process.env.MXUSSD_CHROMIUM}:{})});const context=await browser.newContext({viewport:{width:390,height:844},colorScheme:'dark'});page=await context.newPage();const requests=[],errors=[];page.on('request',r=>requests.push(r.url()));page.on('pageerror',e=>errors.push(e.message));
  await page.goto('http://localhost:8767/app');await page.locator('#consent').check();await page.getByRole('button',{name:'Continue',exact:true}).click();await page.locator('#workspace').waitFor({state:'visible'});
  assert.match(await page.locator('#account-name').textContent(),/^App user /);
  await page.getByRole('button',{name:'Top up',exact:true}).click();await page.locator('#upload').setInputFiles('web/test-voucher.png');await page.waitForFunction(()=>document.getElementById('pin').value==='1234567890123',null,{timeout:90000});assert.equal(await page.locator('#topup').isEnabled(),true);

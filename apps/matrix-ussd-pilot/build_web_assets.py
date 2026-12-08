@@ -1,10 +1,11 @@
-"""Fetch exact public OCR packages, verify npm SHA-512, copy only selected assets."""
+"""Fetch exact local OCR/QR packages, verify npm SHA-512, copy selected assets."""
 import base64,hashlib,io,json,pathlib,tarfile,urllib.request
 ROOT=pathlib.Path(__file__).parent/'assets'/'ocr'
 PACKAGES=[
  ('tesseract.js','7.0.0','sha512-exPBkd+z+wM1BuMkx/Bjv43OeLBxhL5kKWsz/9JY+DXcXdiBjiAch0V49QR3oAJqCaL5qURE0vx9Eo+G5YE7mA=='),
  ('tesseract.js-core','7.0.0','sha512-WnNH518NzmbSq9zgTPeoF8c+xmilS8rFIl1YKbk/ptuuc7p6cLNELNuPAzcmsYw450ca6bLa8j3t0VAtq435Vw=='),
- ('@tesseract.js-data/eng','1.0.0','sha512-mbTumm6KQPUHyzTPQaF3ObXYnx0SqqfV2nabqFVQBwD6Kl7PhGSLSzOlfFTWy0P3BjghaSKA2W9GB19Jk+ZcTg==')]
+ ('@tesseract.js-data/eng','1.0.0','sha512-mbTumm6KQPUHyzTPQaF3ObXYnx0SqqfV2nabqFVQBwD6Kl7PhGSLSzOlfFTWy0P3BjghaSKA2W9GB19Jk+ZcTg=='),
+ ('qrcode-generator','2.0.4','sha512-mZSiP6RnbHl4xL2Ap5HfkjLnmxfKcPWpWe/c+5XxCuetEenqmNFf1FH/ftXPCtFG5/TDobjsjz6sSNL0Sr8Z9g==')]
 def main():
  ROOT.mkdir(parents=True,exist_ok=True)
  for name,version,integrity in PACKAGES:
@@ -20,6 +21,7 @@ def main():
    elif name=='tesseract.js-core':
     for member in archive:
      if member.isfile() and member.name.startswith('package/tesseract-core') and member.name.endswith(('.wasm','.wasm.js')):selected[member.name]='core/'+pathlib.PurePosixPath(member.name).name
+   elif name=='qrcode-generator':selected={'package/dist/qrcode.js':'qrcode.js','package/README.md':'qrcode-README.txt'}
    else:selected['package/4.0.0_best_int/eng.traineddata.gz']='lang/eng.traineddata.gz'
    for source,target in selected.items():
     member=archive.getmember(source);assert member.isfile();out=ROOT/target;out.parent.mkdir(exist_ok=True,parents=True);out.write_bytes(archive.extractfile(member).read())

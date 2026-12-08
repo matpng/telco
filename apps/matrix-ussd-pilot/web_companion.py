@@ -7,6 +7,11 @@ from urllib.parse import urlsplit
 COOKIE='__Host-mx-session'
 FIREBASE={'apiKey':'AIzaSyBfQh_VXtkBm8Nd1DxzxEQqASaaYOflXqk','authDomain':'mxussd.firebaseapp.com','projectId':'mxussd','appId':'1:367196106401:web:c5bfd1ae430cf9beb08ae0'}
 def digest(value):return hashlib.sha256(value.encode()).hexdigest()
+def profile_matches(h,s):
+    # Optional for older installed/cached clients; new clients bind every user
+    # request to the profile visible when the action began. Never trust it as auth.
+    expected=h.headers.get('X-Mx-Profile')
+    return expected is None or bool(s and s['user'] and hmac.compare_digest(expected.encode('utf-8'),s['user'].encode('utf-8')))
 def schema(c):
     c.executescript('''
     CREATE TABLE IF NOT EXISTS web_sessions(token_hash TEXT PRIMARY KEY,user_id TEXT,installation TEXT NOT NULL,csrf TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,recovery INTEGER NOT NULL DEFAULT 0);
@@ -82,6 +87,7 @@ def get(h,path,values):
         h.view('MxUSSD · Your networks',companion(path=='/',a.GOOGLE_AUTH_ENABLED));return True
     s=session(h,a)
     if path=='/api/web/history':
+        if not profile_matches(h,s):return reply(h,409,{'error':'The browser profile changed. Refresh to continue.','code':'profile_changed'})
         if not s or not s['user']:return reply(h,401,{'error':'Sign in to view your activity.'})
         with a.activity_db() as c:rows=c.execute('SELECT event,received,metadata,installation FROM app_activity WHERE user_id=? ORDER BY received DESC LIMIT 100',(s['user'],)).fetchall()
         return reply(h,200,{'events':[{'event':r[0],'received':r[1],'data':json.loads(r[2]),'installation':r[3]} for r in rows]})
@@ -104,6 +110,7 @@ def post(h,path,raw,values):
     a=SimpleNamespace(**values)
     if h.headers.get('Origin')!=a.ORIGIN:return reply(h,403,{'error':'Open MxUSSD directly to continue securely.'})
     s=session(h,a)
+    if not profile_matches(h,s):return reply(h,409,{'error':'The browser profile changed. Refresh to continue.','code':'profile_changed'})
     if not s and path=='/api/web/logout':return reply(h,200,{'signed_out':True},f'{COOKIE}=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0')
     if not s or not hmac.compare_digest(h.headers.get('X-Mx-CSRF',''),s['csrf']):return reply(h,403,{'error':'Your sign-in page expired. Reload and try again.'})
     if not a.activity_limit('web:'+s['key'],90,300):return reply(h,429,{'error':'Too many attempts. Wait a few minutes and try again.'})
@@ -163,7 +170,7 @@ def post(h,path,raw,values):
         if path=='/api/web/logout':
             remove_session(h,values)
             return reply(h,200,{'signed_out':True},f'{COOKIE}=; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=0')
-        if not s['user']:return reply(h,401,{'error':'Sign in with Google to continue.'})
+        if not s['user']:return reply(h,401,{'error':'Continue with an app profile to use this feature.'})
         if path=='/api/web/profile':
             phone=d.get('phone','')
             if not isinstance(phone,str) or phone and (not re.fullmatch(r'[+0-9 ()-]{7,32}',phone) or not 7<=len(re.sub(r'\D','',phone))<=15):return reply(h,400,{'error':'Check your mobile number.'})
@@ -172,11 +179,14 @@ def post(h,path,raw,values):
             return reply(h,200,{'profile':p})
         if path=='/api/web/events':
             event=d.get('event');state=d.get('state','');network=d.get('network','');screen=d.get('screen','')
-            if set(d)-{'event','state','network','screen','id'} or event not in ('app_open','screen_view','scan_started','scan_result','topup_validation','topup_outcome','local_history_cleared','enquiry_requested') or state not in ('','started','recognized','ambiguous','failed','incomplete','ready','dialer_opened_unconfirmed','unsupported','cleared') or network not in ('','digicel','vodafone','bmobile','telikom') or screen not in ('','enquiries','topup','history','settings'):raise ValueError()
-            eid=str(uuid.UUID(d.get('id','')));meta=json.dumps({'source':'web','app_version':'web-0.9.0','screen':screen,'state':state,'network':network},sort_keys=True)
+            if set(d)-{'event','state','network','screen','id'} or event not in ('app_open','screen_view','scan_started','scan_result','topup_validation','topup_outcome','local_history_cleared','enquiry_requested') or state not in ('','started','recognized','ambiguous','failed','incomplete','ready','dialer_opened_unconfirmed','handoff_ready','unsupported','cleared') or network not in ('','digicel','vodafone','bmobile','telikom') or screen not in ('','enquiries','topup','history','settings'):raise ValueError()
+            eid=str(uuid.UUID(d.get('id','')));meta=json.dumps({'source':'web','app_version':'web-0.9.2','screen':screen,'state':state,'network':network},sort_keys=True)
             with a.activity_db() as c:
                 old=c.execute('SELECT metadata,event FROM app_activity WHERE user_id=? AND event_id=?',(s['user'],eid)).fetchone()
-                if old and old!=(meta,event):return reply(h,409,{'error':'Activity identifier already used.'})
+                if old:
+                    prior=json.loads(old[0]);incoming=json.loads(meta)
+                    prior.pop('app_version',None);incoming.pop('app_version',None)
+                    if old[1]!=event or prior!=incoming:return reply(h,409,{'error':'Activity identifier already used.'})
                 c.execute('INSERT OR IGNORE INTO app_activity(user_id,event_id,session_id,event,occurred,received,metadata,installation) VALUES(?,?,?,?,?,?,?,?)',(s['user'],eid,s['installation'],event,now,now,meta,s['installation']))
                 c.execute('UPDATE app_users SET last_seen=? WHERE id=?',(now,s['user']))
             return reply(h,200,{'accepted':True})
