@@ -16,5 +16,13 @@
   return [...new Set(labelled.length?labelled:unlabelled)];
  }
  function command(pin,network){if(!valid(pin,network))throw Error('Check the voucher digits and network.');return '*121*'+pin+'#';}
- const api={clean,valid,candidates,command};if(typeof module==='object')module.exports=api;else root.MxVoucher=api;
+ const networks=Object.freeze({digicel:'Digicel',vodafone:'Vodafone',telikom:'Telikom'});
+ function enquiry(network,kind){
+  if(!Object.hasOwn(networks,network))return null;
+  if(kind==='airtime')return {label:'Check main credit',command:'*120#',network:networks[network]};
+  if(kind==='bundles'&&network==='digicel')return {label:'Check data and bundles',command:'*130#',network:networks[network]};
+  if(kind==='number'&&network==='vodafone')return {label:'Check your mobile number',command:'*100#',network:networks[network]};
+  return null;
+ }
+ const api={clean,valid,candidates,command,enquiry};if(typeof module==='object')module.exports=api;else root.MxVoucher=api;
 })(typeof window==='object'?window:this);

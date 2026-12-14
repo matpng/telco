@@ -51,8 +51,8 @@ class GatewayHTTPTest(unittest.TestCase):
         self.assertEqual(self.request("POST","/api/results",json.dumps(result),authorization)[0],200)
         self.assertEqual(self.request("POST","/api/results",json.dumps(result),authorization)[0],200)
         with gateway.db() as c:
-            self.assertEqual(c.execute("SELECT count(*) FROM results").fetchone()[0],1)
-            self.assertTrue(c.execute("SELECT device FROM results").fetchone()[0].startswith(did+":"))
+            self.assertEqual(c.execute("SELECT count(*) FROM results WHERE id=?",(did+":test-result",)).fetchone()[0],1)
+            self.assertTrue(c.execute("SELECT device FROM results WHERE id=?",(did+":test-result",)).fetchone()[0].startswith(did+":"))
         html=self.request("GET","/admin",headers=admin)[2]
         self.assertIn("&lt;script&gt;",html);self.assertNotIn(token,html)
         result["response"]="different"

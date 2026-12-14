@@ -9,3 +9,11 @@ assert.deepEqual(p.candidates('Call *121*1234567890123#','digicel'),[]);
 assert.throws(()=>p.candidates('Vodafone PIN 123456789012345','digicel'));
 assert.equal(p.command('1234567890123','digicel'),'*121*1234567890123#');
 console.log('PASS: web voucher length, Unicode digits, serial exclusion, ambiguity and row boundaries');
+
+assert.equal(p.enquiry('digicel','airtime').command,'*120#');
+assert.equal(p.enquiry('digicel','bundles').command,'*130#');
+assert.equal(p.enquiry('vodafone','number').command,'*100#');
+assert.equal(p.enquiry('telikom','airtime').command,'*120#');
+assert.equal(p.enquiry('telikom','bundles'),null);
+assert.equal(p.enquiry('constructor','airtime'),null);
+console.log('PASS: carrier-specific enquiry catalogue and unsupported actions');

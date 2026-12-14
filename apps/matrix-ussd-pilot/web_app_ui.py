@@ -23,7 +23,7 @@ def companion(home=False,google_enabled=True):
   <div class="account-strip"><span id="account-name"></span><span class="tag">Google account</span></div>
   <div id="panel-enquiries" class="app-panel"><h2>Your enquiries</h2><p>Choose your network and the account you want to check.</p>
    <div class="network-pills" role="group" aria-label="Mobile network"><button data-network="digicel" aria-pressed="true">Digicel</button><button data-network="vodafone" aria-pressed="false">Vodafone</button><button data-network="telikom" aria-pressed="false">Telikom</button></div>
-   <div class="chat-card"><span class="chat-icon" aria-hidden="true">↗</span><h3>Check your account</h3><p id="enquiry-description">Check prepaid credit on your selected SIM.</p><button class="app-primary" id="enquire">Open phone dialler</button></div>
+   <div class="chat-card"><span class="chat-icon" aria-hidden="true">↗</span><h3>Check your account</h3><label for="enquiry-type">What would you like to check?</label><select id="enquiry-type"><option value="airtime">Main credit</option><option value="bundles">Data and bundles</option><option value="number" hidden>My mobile number</option></select><p id="enquiry-description" aria-live="polite">Check prepaid credit on your selected SIM.</p><button class="app-primary" id="enquire">Open phone dialler</button></div>
    <div class="capability">On a phone, open the dialler, select the correct SIM and send there. On a computer, scan the private QR code with your phone. Carrier responses cannot be read by this browser. The Android app handles these steps directly.</div>
   </div>
   <div id="panel-topup" class="app-panel" hidden><h2>Scan & top up</h2><p>Choose the voucher’s network, then scan or enter its number.</p>
